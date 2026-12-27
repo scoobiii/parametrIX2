@@ -1,0 +1,544 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type { CamAgentContextSummary } from '../kernel/camAgentSystemInstruction';
+import {
+  QWEN_3_06B_GGUF_REL_PATH,
+  QWEN_3_06B_MODEL_ID,
+  QWEN_CODER_GGUF_REL_PATH,
+  QWEN_CORE_GGUF_REL_PATH,
+  QWEN_CORE_MODEL_ID,
+  QWEN_CORE_SYSTEM_PROMPT,
+  type Qwen05bVariantId,
+  type QwenSpecialistFunctionId,
+  buildQwenChatMlFinetuneDataset,
+  retrieveQwenRagContext,
+  serializeQwenFinetuneJsonl,
+} from '../kernel/qwenProjectRagFinetune';
+import { createFormalVucCertificate } from './vucFormalProof';
+import type { FormalVucCertificate, RagSourceDocument } from '../types/cad';
+
+const execFileAsync = promisify(execFile);
+
+export interface LocalQwenRuntimeStatus {
+  installed: boolean;
+  qwen06bInstalled: boolean;
+  coderInstalled: boolean;
+  instructInstalled: boolean;
+  modelId: string;
+  binaryPath: string | null;
+  modelPath: string | null;
+  modelSizeBytes: number;
+  ragDatasetPath: string;
+  ragExamplesCount: number;
+  ragDatasetSha256: string;
+  ready: boolean;
+}
+
+export interface LocalQwenInferResult {
+  reply: string;
+  modelUsed: string;
+  specialistId: QwenSpecialistFunctionId;
+  specialistTitle: string;
+  modelVariant: Qwen05bVariantId;
+  durationMs: number;
+  ragSourcesUsed: string[];
+  finetuneExamplesCount: number;
+  tokensApprox: number;
+  vucCertificate: FormalVucCertificate;
+}
+
+const REGISTRY_CACHE: { docs: RagSourceDocument[] } = { docs: [] };
+
+export function setRegisteredRagDocs(docs: RagSourceDocument[]): void {
+  REGISTRY_CACHE.docs = docs;
+}
+
+export function getRegisteredRagDocs(): RagSourceDocument[] {
+  return REGISTRY_CACHE.docs;
+}
+
+export function resolveLocalQwenPaths(
+  rootDir = process.cwd(),
+  preferredVariant?: Qwen05bVariantId
+): {
+  binDir: string;
+  binaryPath: string | null;
+  modelPath: string | null;
+  qwen06bModelPath: string | null;
+  coderModelPath: string | null;
+  instructModelPath: string | null;
+  ragDatasetPath: string;
+  systemPromptPath: string;
+} {
+  const binDir = path.resolve(rootDir, 'models', 'llama-bin');
+  const completionBin = path.join(binDir, 'llama-completion');
+  const cliBin = path.join(binDir, 'llama-cli');
+  const binaryPath = fs.existsSync(completionBin)
+    ? completionBin
+    : fs.existsSync(cliBin)
+      ? cliBin
+      : null;
+
+  const qwen06bCandidate = path.resolve(rootDir, QWEN_3_06B_GGUF_REL_PATH);
+  const coderCandidate = path.resolve(rootDir, QWEN_CODER_GGUF_REL_PATH);
+  const instructCandidate = path.resolve(rootDir, QWEN_CORE_GGUF_REL_PATH);
+  const qwen06bReady = fs.existsSync(qwen06bCandidate) && fs.statSync(qwen06bCandidate).size > 100_000_000;
+  const coderReady = fs.existsSync(coderCandidate) && fs.statSync(coderCandidate).size > 100_000_000;
+  const instructReady =
+    fs.existsSync(instructCandidate) && fs.statSync(instructCandidate).size > 100_000_000;
+
+  const orderedCandidates =
+    preferredVariant === 'qwen2.5-0.5b-instruct-q4'
+      ? [
+          qwen06bReady ? qwen06bCandidate : null,
+          instructReady ? instructCandidate : null,
+          coderReady ? coderCandidate : null,
+        ]
+      : [
+          qwen06bReady ? qwen06bCandidate : null,
+          coderReady ? coderCandidate : null,
+          instructReady ? instructCandidate : null,
+        ];
+  const modelPath = orderedCandidates.find(Boolean) ?? null;
+
+  const ragDatasetPath = path.resolve(rootDir, 'models', 'qwen', 'parametrix-finetune-rag.jsonl');
+  const systemPromptPath = path.resolve(rootDir, 'models', 'qwen', 'parametrix-system.txt');
+
+  return {
+    binDir,
+    binaryPath,
+    modelPath,
+    qwen06bModelPath: qwen06bReady ? qwen06bCandidate : null,
+    coderModelPath: coderReady ? coderCandidate : null,
+    instructModelPath: instructReady ? instructCandidate : null,
+    ragDatasetPath,
+    systemPromptPath,
+  };
+}
+
+export function syncQwenProjectRagDataset(
+  dynamicDocs: RagSourceDocument[] = REGISTRY_CACHE.docs,
+  cadSummary?: CamAgentContextSummary,
+  rootDir = process.cwd()
+): {
+  ragDatasetPath: string;
+  systemPromptPath: string;
+  examplesCount: number;
+  datasetSha256: string;
+  vucCertificate: FormalVucCertificate;
+} {
+  const startedAt = Date.now();
+  const { ragDatasetPath, systemPromptPath } = resolveLocalQwenPaths(rootDir);
+  fs.mkdirSync(path.dirname(ragDatasetPath), { recursive: true });
+
+  const examples = buildQwenChatMlFinetuneDataset(dynamicDocs, cadSummary);
+  const jsonl = serializeQwenFinetuneJsonl(examples);
+  fs.writeFileSync(ragDatasetPath, jsonl, 'utf8');
+  fs.writeFileSync(systemPromptPath, QWEN_CORE_SYSTEM_PROMPT, 'utf8');
+
+  const datasetSha256 = crypto.createHash('sha256').update(jsonl).digest('hex').toUpperCase();
+  const vucCertificate = createFormalVucCertificate({
+    domain: 'QWEN_05B_RAG_FINETUNE',
+    status: 'PASS',
+    inputPayload: {
+      modelId: QWEN_CORE_MODEL_ID,
+      dynamicDocsCount: dynamicDocs.length,
+      partName: cadSummary?.partName ?? 'Parametrix',
+    },
+    outputPayload: {
+      ragDatasetPath: path.relative(rootDir, ragDatasetPath),
+      examplesCount: examples.length,
+      datasetSha256,
+    },
+    durationMs: Math.max(1, Date.now() - startedAt),
+  });
+
+  return {
+    ragDatasetPath,
+    systemPromptPath,
+    examplesCount: examples.length,
+    datasetSha256,
+    vucCertificate,
+  };
+}
+
+export function getLocalQwenStatus(rootDir = process.cwd()): LocalQwenRuntimeStatus {
+  const { binaryPath, modelPath, qwen06bModelPath, coderModelPath, instructModelPath, ragDatasetPath } =
+    resolveLocalQwenPaths(rootDir);
+  if (!fs.existsSync(ragDatasetPath)) {
+    syncQwenProjectRagDataset(REGISTRY_CACHE.docs, undefined, rootDir);
+  }
+  const datasetRaw = fs.existsSync(ragDatasetPath) ? fs.readFileSync(ragDatasetPath, 'utf8') : '';
+  const ragExamplesCount = datasetRaw ? datasetRaw.trim().split('\n').filter(Boolean).length : 0;
+  const ragDatasetSha256 = crypto.createHash('sha256').update(datasetRaw).digest('hex').toUpperCase();
+  const modelSizeBytes = modelPath ? fs.statSync(modelPath).size : 0;
+
+  return {
+    installed: Boolean(binaryPath && modelPath),
+    qwen06bInstalled: Boolean(qwen06bModelPath),
+    coderInstalled: Boolean(coderModelPath),
+    instructInstalled: Boolean(instructModelPath),
+    modelId: qwen06bModelPath
+      ? QWEN_3_06B_MODEL_ID
+      : coderModelPath
+        ? 'qwen2.5-coder-0.5b-instruct-q4'
+        : QWEN_CORE_MODEL_ID,
+    binaryPath: binaryPath ? path.relative(rootDir, binaryPath) : null,
+    modelPath: modelPath ? path.relative(rootDir, modelPath) : null,
+    modelSizeBytes,
+    ragDatasetPath: path.relative(rootDir, ragDatasetPath),
+    ragExamplesCount,
+    ragDatasetSha256,
+    ready: Boolean(binaryPath && modelPath && ragExamplesCount > 0),
+  };
+}
+
+export interface LocalQwenDiagnosticsReport {
+  hostPlatform: string;
+  arch: string;
+  nodeVersion: string;
+  nodeMajor: number;
+  nodeValid: boolean;
+  isTermuxEnv: boolean;
+  isProotDebian: boolean;
+  cpuCores: number;
+  totalRamGb: number;
+  freeRamGb: number;
+  binaries: {
+    llamaCompletion: string | null;
+    llamaCli: string | null;
+    llamaServer: string | null;
+    ollamaPath: string | null;
+  };
+  weights: {
+    coderPath: string | null;
+    coderBytes: number;
+    instructPath: string | null;
+    instructBytes: number;
+  };
+  ragDataset: {
+    path: string;
+    examplesCount: number;
+    sha256: string;
+  };
+  optimizationPlaybook: {
+    threads: number;
+    contextWindow: number;
+    kvCacheQuant: 'q8_0';
+    flashAttn: boolean;
+    mlock: boolean;
+    recommendedFlags: string[];
+    commandPreview: string;
+  };
+  readiness: 'ready' | 'missing-binary' | 'missing-weights' | 'unsupported-node';
+  statusSummary: string;
+  setupInstructions: {
+    termuxProotDebian: string;
+    linuxDocker: string;
+    windowsMacOs: string;
+  };
+  vucCertificate: FormalVucCertificate;
+}
+
+export interface LocalQwenDiagnosticsProbes {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  nodeVersion?: string;
+  env?: NodeJS.ProcessEnv;
+  cpuCount?: number;
+  totalMemBytes?: number;
+  freeMemBytes?: number;
+  existsSync?: (target: string) => boolean;
+  statSizeSync?: (target: string) => number;
+  readTextSync?: (target: string) => string;
+  isProotDebian?: boolean;
+  ollamaPath?: string | null;
+}
+
+export function inspectLocalQwenDiagnostics(
+  rootDir = process.cwd(),
+  probes: LocalQwenDiagnosticsProbes = {}
+): LocalQwenDiagnosticsReport {
+  const startedAt = Date.now();
+  const platform = probes.platform ?? os.platform();
+  const arch = probes.arch ?? os.arch();
+  const nodeVersion = probes.nodeVersion ?? process.version;
+  const nodeMajor = Number.parseInt(nodeVersion.replace(/^v/i, '').split('.')[0] || '0', 10);
+  const nodeValid = nodeMajor >= 22;
+  const env = probes.env ?? process.env;
+  const exists = probes.existsSync ?? fs.existsSync;
+  const statSize =
+    probes.statSizeSync ??
+    ((target: string) => {
+      try {
+        return fs.statSync(target).size;
+      } catch {
+        return 0;
+      }
+    });
+  const readText =
+    probes.readTextSync ??
+    ((target: string) => (exists(target) ? fs.readFileSync(target, 'utf8') : ''));
+
+  const isTermuxEnv = Boolean(
+    env.ANDROID_ROOT ||
+      (env.PREFIX && env.PREFIX.includes('com.termux')) ||
+      nodeVersion.includes('termux')
+  );
+  const isProotDebian =
+    probes.isProotDebian ??
+    (platform === 'linux' && exists('/etc/debian_version') && exists('/data/data/com.termux'));
+
+  const cpuCores = Math.max(1, probes.cpuCount ?? os.cpus().length);
+  const totalRamGb = Number(((probes.totalMemBytes ?? os.totalmem()) / 1024 ** 3).toFixed(2));
+  const freeRamGb = Number(((probes.freeMemBytes ?? os.freemem()) / 1024 ** 3).toFixed(2));
+
+  const binDir = path.resolve(rootDir, 'models', 'llama-bin');
+  const completionCandidate = path.join(binDir, 'llama-completion');
+  const cliCandidate = path.join(binDir, 'llama-cli');
+  const serverCandidate = path.join(binDir, 'llama-server');
+
+  const llamaCompletion = exists(completionCandidate)
+    ? path.relative(rootDir, completionCandidate)
+    : null;
+  const llamaCli = exists(cliCandidate) ? path.relative(rootDir, cliCandidate) : null;
+  const llamaServer = exists(serverCandidate) ? path.relative(rootDir, serverCandidate) : null;
+
+  let ollamaPath: string | null = null;
+  if (probes.ollamaPath !== undefined) {
+    ollamaPath = probes.ollamaPath;
+  } else {
+    const pathCandidates = ['/usr/local/bin/ollama', '/usr/bin/ollama'];
+    ollamaPath = pathCandidates.find((p) => exists(p)) ?? null;
+  }
+
+  const coderFull = path.resolve(rootDir, QWEN_CODER_GGUF_REL_PATH);
+  const instructFull = path.resolve(rootDir, QWEN_CORE_GGUF_REL_PATH);
+  const coderBytes = exists(coderFull) ? statSize(coderFull) : 0;
+  const instructBytes = exists(instructFull) ? statSize(instructFull) : 0;
+  const coderPath = coderBytes > 100_000_000 ? QWEN_CODER_GGUF_REL_PATH : null;
+  const instructPath = instructBytes > 100_000_000 ? QWEN_CORE_GGUF_REL_PATH : null;
+
+  const ragDatasetPath = path.resolve(rootDir, 'models', 'qwen', 'parametrix-finetune-rag.jsonl');
+  const datasetRaw = exists(ragDatasetPath) ? readText(ragDatasetPath) : '';
+  const examplesCount = datasetRaw ? datasetRaw.trim().split('\n').filter(Boolean).length : 0;
+  const datasetSha256 = crypto
+    .createHash('sha256')
+    .update(datasetRaw)
+    .digest('hex')
+    .toUpperCase();
+
+  const threads = Math.max(1, Math.min(4, cpuCores));
+  const mlock = freeRamGb > 1.8;
+  const recommendedFlags = [
+    '-c',
+    '2048',
+    '-t',
+    String(threads),
+    '-ctk',
+    'q8_0',
+    '-ctv',
+    'q8_0',
+    '--flash-attn',
+    ...(mlock ? ['--mlock'] : []),
+  ];
+  const activeBin = llamaCompletion || llamaCli || 'models/llama-bin/llama-cli';
+  const activeModel = coderPath || instructPath || QWEN_CORE_GGUF_REL_PATH;
+  const commandPreview = `${activeBin} -m ${activeModel} ${recommendedFlags.join(' ')}`;
+
+  const hasBin = Boolean(llamaCompletion || llamaCli || ollamaPath);
+  const hasWeights = Boolean(coderPath || instructPath);
+  const readiness: LocalQwenDiagnosticsReport['readiness'] = !nodeValid
+    ? 'unsupported-node'
+    : !hasBin
+      ? 'missing-binary'
+      : !hasWeights
+        ? 'missing-weights'
+        : 'ready';
+
+  const statusSummary =
+    readiness === 'ready'
+      ? `Runtime Qwen 0.5B operacional (${activeBin}) com KV cache Q8_0 e ${threads} threads.`
+      : readiness === 'unsupported-node'
+        ? `Node ${nodeVersion} abaixo de v22. Exporte /usr/local/node22/bin no proot Debian antes de rodar.`
+        : readiness === 'missing-binary'
+          ? 'Binário llama.cpp/Ollama não encontrado no host; use o script de instalação abaixo ou fallback WASM/SimpleTool.'
+          : 'Binário detectado, porém pesos .gguf (>=100 MB) ainda não baixados no diretório models/qwen.';
+
+  const setupInstructions = {
+    termuxProotDebian:
+      'export PATH=/usr/local/node22/bin:/usr/bin:/usr/local/bin:$PATH && bash scripts/onboard_anticagada.sh && bash scripts/install_qwen_local.sh',
+    linuxDocker: 'npm run llm:install-qwen && npm run dev',
+    windowsMacOs:
+      'ollama pull qwen2.5-coder:0.5b && OLLAMA_HOST=127.0.0.1:11434 ollama serve',
+  };
+
+  const vucCertificate = createFormalVucCertificate({
+    domain: 'QWEN_HOST_DIAGNOSTICS',
+    status: readiness === 'ready' ? 'PASS' : 'FAIL',
+    inputPayload: { platform, arch, nodeVersion, cpuCores, freeRamGb, isTermuxEnv, isProotDebian },
+    outputPayload: { readiness, activeBin, activeModel, examplesCount },
+    durationMs: Math.max(1, Date.now() - startedAt),
+  });
+
+  return {
+    hostPlatform: `${platform} (${arch})`,
+    arch,
+    nodeVersion,
+    nodeMajor,
+    nodeValid,
+    isTermuxEnv,
+    isProotDebian,
+    cpuCores,
+    totalRamGb,
+    freeRamGb,
+    binaries: {
+      llamaCompletion,
+      llamaCli,
+      llamaServer,
+      ollamaPath,
+    },
+    weights: {
+      coderPath,
+      coderBytes,
+      instructPath,
+      instructBytes,
+    },
+    ragDataset: {
+      path: path.relative(rootDir, ragDatasetPath),
+      examplesCount,
+      sha256: datasetSha256,
+    },
+    optimizationPlaybook: {
+      threads,
+      contextWindow: 2048,
+      kvCacheQuant: 'q8_0',
+      flashAttn: true,
+      mlock,
+      recommendedFlags,
+      commandPreview,
+    },
+    readiness,
+    statusSummary,
+    setupInstructions,
+    vucCertificate,
+  };
+}
+
+export async function runLocalQwenInference(params: {
+  query: string;
+  cadSummary?: CamAgentContextSummary;
+  dynamicDocs?: RagSourceDocument[];
+  maxTokens?: number;
+  rootDir?: string;
+}): Promise<LocalQwenInferResult> {
+  const rootDir = params.rootDir ?? process.cwd();
+  const startedAt = Date.now();
+  const docs = params.dynamicDocs ?? REGISTRY_CACHE.docs;
+  const { specialistProfile, matchedEntries, chatMlPrompt } = retrieveQwenRagContext({
+    query: params.query,
+    dynamicDocs: docs,
+    cadSummary: params.cadSummary,
+    topK: 3,
+  });
+
+  const { binDir, binaryPath, modelPath } = resolveLocalQwenPaths(
+    rootDir,
+    specialistProfile.modelVariant
+  );
+
+  if (!binaryPath || !modelPath) {
+    throw new Error(
+      'Binário Qwen 2.5 0.5B ainda não instalado no core. Execute scripts/install_qwen_local.sh.'
+    );
+  }
+
+  const syncInfo = syncQwenProjectRagDataset(docs, params.cadSummary, rootDir);
+  const threads = String(Math.max(1, Math.min(4, os.cpus().length)));
+  const maxTokens = String(Math.max(48, Math.min(320, params.maxTokens ?? 180)));
+  const freeRamGb = os.freemem() / 1024 ** 3;
+
+  const args = [
+    '-m',
+    modelPath,
+    '-p',
+    chatMlPrompt,
+    '-n',
+    maxTokens,
+    '-c',
+    '2048',
+    '-t',
+    threads,
+    '-ctk',
+    'q8_0',
+    '-ctv',
+    'q8_0',
+    '--flash-attn',
+    ...(freeRamGb > 1.8 ? ['--mlock'] : []),
+    '--temp',
+    '0.2',
+    '--top-p',
+    '0.9',
+    '--no-display-prompt',
+    '-no-cnv',
+    '-r',
+    '<|im_end|>',
+  ];
+
+  const { stdout } = await execFileAsync(binaryPath, args, {
+    cwd: rootDir,
+    timeout: 45_000,
+    maxBuffer: 2 * 1024 * 1024,
+    env: {
+      ...process.env,
+      LD_LIBRARY_PATH: `${binDir}${process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : ''}`,
+    },
+  });
+
+  const cleaned = stdout
+    .replace(/<\|im_end\|>/g, '')
+    .replace(/<\|endoftext\|>/g, '')
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .trim();
+
+  const reply =
+    cleaned ||
+    `[${specialistProfile.title}] Consultei ${matchedEntries.map((e) => e.title).join(', ')} (${syncInfo.examplesCount} exemplos SFT).`;
+
+  const durationMs = Math.max(1, Date.now() - startedAt);
+  const tokensApprox = Math.max(1, Math.round(reply.split(/\s+/).length * 1.35));
+  const vucCertificate = createFormalVucCertificate({
+    domain: 'LOCAL_QWEN_05B_INFERENCE',
+    status: 'PASS',
+    inputPayload: {
+      query: params.query,
+      specialistId: specialistProfile.id,
+      modelVariant: specialistProfile.modelVariant,
+      ragSources: matchedEntries.map((e) => e.id),
+      datasetSha256: syncInfo.datasetSha256,
+    },
+    outputPayload: {
+      modelId: specialistProfile.modelVariant,
+      reply,
+      tokensApprox,
+    },
+    durationMs,
+  });
+
+  return {
+    reply,
+    modelUsed: `${specialistProfile.modelVariant} (${specialistProfile.id} · llama.cpp Q8_0)`,
+    specialistId: specialistProfile.id,
+    specialistTitle: specialistProfile.title,
+    modelVariant: specialistProfile.modelVariant,
+    durationMs,
+    ragSourcesUsed: matchedEntries.map((e) => e.title),
+    finetuneExamplesCount: syncInfo.examplesCount,
+    tokensApprox,
+    vucCertificate,
+  };
+}

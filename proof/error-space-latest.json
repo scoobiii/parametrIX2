@@ -1,0 +1,81 @@
+{
+  "seed": 20261221,
+  "requestedCases": 100000,
+  "executedCases": 100000,
+  "durationMs": 1069.35,
+  "casesPerSecond": 93515,
+  "totalInvariantFailures": 0,
+  "totalBlindSpots": 8333,
+  "wilson95UpperBound": 0.000038414524267635735,
+  "verdict": "SEALED_WITH_BLIND_SPOTS",
+  "classes": [
+    {
+      "id": "PROTO",
+      "label": "Protocolo & Wire STv1",
+      "testedCount": 16667,
+      "passedCount": 16667,
+      "rejectedCorrectlyCount": 0,
+      "invariantFailures": 0,
+      "blindSpotCount": 0,
+      "status": "SEALED",
+      "summary": "JSON malformado, framing JSON-RPC 2.0, escape de delimitadores | ; \\n \\r e bytes finitos."
+    },
+    {
+      "id": "GOV",
+      "label": "Governança & Guardrails",
+      "testedCount": 16667,
+      "passedCount": 1388,
+      "rejectedCorrectlyCount": 15279,
+      "invariantFailures": 0,
+      "blindSpotCount": 0,
+      "status": "SEALED",
+      "summary": "Bloqueio allowPresets=false, recusa de VUC_REJECT e detecção de alucinação/recusa falsa."
+    },
+    {
+      "id": "GEOM",
+      "label": "Geometria & Jacobiano",
+      "testedCount": 16667,
+      "passedCount": 3334,
+      "rejectedCorrectlyCount": 13333,
+      "invariantFailures": 0,
+      "blindSpotCount": 0,
+      "status": "SEALED",
+      "summary": "NaN/Infinity, espessura <= 0, Jacobiano degenerado, partição Cox-de Boor e erro cordal."
+    },
+    {
+      "id": "PHYS",
+      "label": "Física & Fator de Segurança",
+      "testedCount": 16667,
+      "passedCount": 4167,
+      "rejectedCorrectlyCount": 12500,
+      "invariantFailures": 0,
+      "blindSpotCount": 0,
+      "status": "SEALED",
+      "summary": "Rejeição determinística de SF < 1.50, cargas negativas e tensões não finitas (AS9100)."
+    },
+    {
+      "id": "SEC",
+      "label": "Injeção & Prototype Pollution",
+      "testedCount": 16666,
+      "passedCount": 16666,
+      "rejectedCorrectlyCount": 0,
+      "invariantFailures": 0,
+      "blindSpotCount": 0,
+      "status": "SEALED",
+      "summary": "__proto__, constructor, null bytes, payload bombs e injeção de delimitadores no wire."
+    },
+    {
+      "id": "SEM",
+      "label": "Intenção Semântica (Gap Real)",
+      "testedCount": 16666,
+      "passedCount": 8333,
+      "rejectedCorrectlyCount": 0,
+      "invariantFailures": 0,
+      "blindSpotCount": 8333,
+      "status": "BLIND_SPOT",
+      "summary": "Geometria válida (J>0, SF>=1.5) que diverge do pedido (ex.: 17 vs 23 pás). Exige asserts de spec."
+    }
+  ],
+  "counterexamples": [],
+  "methodology": "Particionamento em 6 classes de falha + PRNG determinístico (Mulberry32) + oráculos reais do kernel + Delta-Debugging shrinker + limite superior de Wilson IC95%. Expõe explicitamente o gap semântico (SEM) que nenhum verificador geométrico pega sozinho."
+}

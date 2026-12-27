@@ -1,0 +1,49 @@
+{
+  "schema": "parametrix-ugee1000br-kernel-gate/0.1",
+  "projectId": "ugee1000br-rotor-1mw-ethanol",
+  "status": "PASS",
+  "scope": "KERNEL_PROTOTYPE_ONLY",
+  "sourceProfile": "preset-aero-titanium",
+  "disclaimer": "PASS significa que o kernel determinístico executou e satisfez seus invariantes computacionais; não é certificação aeronáutica, validação de turbomáquina, ensaio físico, FreeCAD B-Rep ou aprovação normativa.",
+  "gates": {
+    "cad": true,
+    "cae": true,
+    "cam": true,
+    "optimization": true,
+    "toleranceKernel": true
+  },
+  "cad": {
+    "triangles": 4896,
+    "volumeCm3": 44.47,
+    "bboxMm": [
+      322.67343273852083,
+      55,
+      322.67343273852083
+    ]
+  },
+  "cae": {
+    "maxStressMpa": 1.65,
+    "safetyFactor": 363.14,
+    "maxDeflectionMm": 0.067,
+    "meanStressMpa": 0.76
+  },
+  "cam": {
+    "machineType": "powder-metal",
+    "points": 744,
+    "cuttingLengthMm": 3607.3,
+    "estimatedMinutes": 255,
+    "spindleRpm": 0,
+    "feedRateMmMin": 72000
+  },
+  "vuc": {
+    "certificateId": "SCOOBIII-VUC-98CD-D4C9",
+    "maxPartitionUnityResidual": 0,
+    "allPassed": true
+  },
+  "optimization": {
+    "weightReductionPct": 31.9,
+    "safetyFactorAfter": 141.37
+  },
+  "carbonKg": 615.403,
+  "inputsHash": "BF2FF754C022E6701945DD0D89FCE3DED80694C502D05FE7E5A061E3350A84A2"
+}

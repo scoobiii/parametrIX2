@@ -1,0 +1,12 @@
+{
+  "schema": "parametrix.error-space-ledger.v1",
+  "lastSeed": 20261221,
+  "tierIndex": 3,
+  "currentTierCases": 100000,
+  "totalCumulativeCases": 160000,
+  "totalRuns": 3,
+  "lastVerdict": "SEALED_WITH_BLIND_SPOTS",
+  "lastInvariantFailures": 0,
+  "lastBlindSpots": 8333,
+  "lastUpdatedAt": "2026-12-19T22:10:58.112Z"
+}

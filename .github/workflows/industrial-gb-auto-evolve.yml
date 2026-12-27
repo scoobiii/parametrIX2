@@ -1,0 +1,119 @@
+name: Industrial GB/T Auto-Evolution & Real STEP CI
+
+on:
+  schedule:
+    # Runs daily at 03:00 UTC to verify & auto-evolve the GB/T CAD library
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      batch_size:
+        description: 'Number of GB/T SKUs to evolve in this cycle (use all for 12/12)'
+        required: false
+        default: 'all'
+  push:
+    branches: [main]
+    paths:
+      - 'src/kernel/industrialGbLibrary.ts'
+      - 'src/kernel/industrialGbAutoEvolve.ts'
+      - 'src/kernel/cadFileVerifier.ts'
+      - 'scripts/evolve_industrial_gb.ts'
+      - 'scripts/verify_cad_cli.ts'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  evolve-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install FreeCAD CLI (OpenCASCADE B-Rep engine)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends freecad-python3 freecad
+          which freecadcmd || which freecad
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run unit tests for GB/T kernel & CAD verifier
+        run: npx vitest run tests/industrialGbLibrary.test.ts tests/cadFileVerifier.test.ts
+
+      - name: Run deterministic auto-evolution cycle
+        env:
+          BATCH_SIZE: ${{ github.event.inputs.batch_size || 'all' }}
+        run: |
+          if [ "$BATCH_SIZE" = "all" ]; then
+            npm run gb:evolve -- --all
+          else
+            npm run gb:evolve -- --batch="${BATCH_SIZE}"
+          fi
+
+      - name: Verify STL SHA-256 & Anti-Lego Gate integrity
+        run: npm run gb:verify
+
+      - name: Generate real AP214 .STEP B-Rep files via FreeCAD (all 12 SKUs)
+        run: |
+          set -euo pipefail
+          mkdir -p library/industrial-gb/step
+          FC_BIN=$(command -v freecadcmd || command -v FreeCADCmd)
+          for script in library/industrial-gb/freecad/*.py; do
+            echo "=== Running $script ==="
+            QT_QPA_PLATFORM=offscreen "$FC_BIN" "$script"
+          done
+          STEP_COUNT=$(ls -1 library/industrial-gb/step/*.step | wc -l)
+          echo "Generated STEP count: $STEP_COUNT"
+          test "$STEP_COUNT" -eq 12
+
+      - name: Verify every STL and generated STEP via parametrix verify CLI
+        run: |
+          set -euo pipefail
+          for stl in library/industrial-gb/stl/*.stl; do
+            node bin/parametrix-cli.mjs verify "$stl" --strict
+          done
+          for step in library/industrial-gb/step/*.step; do
+            node bin/parametrix-cli.mjs verify "$step" --max-open-edges=0 --json > "${step}.verify.json"
+            jq -r '"\(.status) \(.fileName) tri=\(.metrics.triangleCount) vol=\(.metrics.volumeMm3)mm3 open=\(.metrics.openEdgeCount)"' "${step}.verify.json"
+          done
+
+      - name: Upload GB/T artifacts, real STEP files & verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: industrial-gb-library
+          path: |
+            library/industrial-gb/manifest.json
+            library/industrial-gb/evolution_ledger.jsonl
+            library/industrial-gb/stl/
+            library/industrial-gb/freecad/
+            library/industrial-gb/step/
+
+      - name: Open or update automated PR if library evolved
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet library/industrial-gb/; then
+            echo "No evolution delta (CONVERGED or unchanged)."
+            exit 0
+          fi
+          BRANCH="auto/gb-evolve-${{ github.run_number }}"
+          git config user.name "parametrix-gb-evolver[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add library/industrial-gb/
+          git commit -m "chore(gb-library): auto-evolve 12/12 GB/T STL + real FreeCAD AP214 STEP (run #${{ github.run_number }})"
+          git push -u origin "$BRANCH"
+          gh pr create \
+            --title "Auto-Evolução GB/T Industrial + STEP Real — run #${{ github.run_number }}" \
+            --body "Ciclo determinístico aprovado pelo Anti-Lego Gate e verificado por \`parametrix verify\` (12/12 STL binários estanques + 12/12 STEP AP214 gerados em FreeCAD/OpenCASCADE). Revisão humana recomendada antes do merge." \
+            --head "$BRANCH" \
+            --base main

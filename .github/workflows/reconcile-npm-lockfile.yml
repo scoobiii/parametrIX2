@@ -1,0 +1,77 @@
+name: Reconcile npm lockfile
+
+on:
+  push:
+    branches: [fix/npm-lockfile-reconcile]
+    paths:
+      - '.github/workflows/reconcile-npm-lockfile.yml'
+      - 'package.json'
+      - 'package-lock.json'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: npm-lockfile-reconcile
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repair branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+
+      - name: Pin npm
+        run: |
+          npm install --global npm@11.19.1 --no-audit --no-fund
+          node --version
+          npm --version
+
+      - name: Reconcile lockfile and prove clean installation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          BRANCH="${GITHUB_REF_NAME:?missing branch name}"
+          if [[ "$BRANCH" != "fix/npm-lockfile-reconcile" ]]; then
+            echo "Refusing to write outside the dedicated repair branch: $BRANCH" >&2
+            exit 1
+          fi
+
+          for attempt in 1 2 3; do
+            git fetch origin "$BRANCH"
+            git reset --hard "origin/$BRANCH"
+
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+            npm ci --no-audit --no-fund
+
+            if git diff --quiet -- package-lock.json; then
+              echo "PASS: package-lock.json is synchronized and npm ci completed."
+              exit 0
+            fi
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package-lock.json
+            git commit -m "fix(deps): reconcile npm lockfile"
+
+            if git push origin "HEAD:$BRANCH"; then
+              echo "Lockfile reconciliation committed; follow-up run will verify idempotence."
+              exit 0
+            fi
+            echo "Push raced with another branch update; retrying from latest remote head."
+          done
+
+          echo "Could not publish reconciled lockfile after three attempts." >&2
+          exit 1

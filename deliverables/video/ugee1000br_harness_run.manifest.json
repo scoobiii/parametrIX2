@@ -1,0 +1,24 @@
+{
+  "deliverable": "UGEE1000BR — DeepSeek Harness / Qwen 0.5B Inspector Walkthrough",
+  "agent": "DeepSeek Harness · Qwen 0.5B Inspector",
+  "scope": "CAD_ONLY",
+  "standard": "AS9100",
+  "tolerance": "ISO 2768-f",
+  "material": "Ti-6Al-4V",
+  "allowPresets": false,
+  "videoPath": "deliverables/video/ugee1000br_harness_run.mp4",
+  "posterPath": "deliverables/video/ugee1000br_harness_poster.jpg",
+  "auditLogPath": "audit_logs/mcp_tool_routes.jsonl",
+  "kernelGateStatus": "PASS (KERNEL_PROTOTYPE_ONLY, 4896 triangles, SCOOBIII-VUC-98CD-D4C9, residual=0)",
+  "requirementsGateStatus": "BLOCKED (12 turbomachinery inputs missing; releaseAllowed=false)",
+  "chapters": [
+    "1. Planejamento · DeepSeek Harness & 45 Ferramentas MCP",
+    "2. Avaliação NURBS via POST /api/mcp (JSON-RPC 2.0)",
+    "3. Prova Formal SCOOBIII/VUC (AS9100 · allowPresets=false)",
+    "4. Quantificação de Erros (100K casos · Wilson IC95%)",
+    "5. Despacho UGEE1000BR Blisk LPBF → Editor 3D IX",
+    "6. Modal SCOOBIII / VUC (Cox-de Boor · Jacobiano · SF)"
+  ],
+  "consoleErrors": 0,
+  "consoleWarnings": 0
+}

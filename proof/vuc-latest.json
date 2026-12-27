@@ -1,0 +1,28 @@
+{
+  "certificate": {
+    "vuc_id": "VUC-ED25519-737CAE1C45C2A42E",
+    "domain": "CI_PIPELINE_VUC_PROOF",
+    "status": "PASS",
+    "hash_input": "A9119D2E81E51B1105B7E1563757D1894C5DC3B90EA98206F3237BF7694046C1",
+    "hash_output": "936D54590B983DC22A5351286EB277EE79AAFEDDE4A6DDDAFCD2D36D40BA1E97",
+    "hash_processo": "737CAE1C45C2A42E75488D2B092F975F0FF1C7C4127B3AF190F8DD745DB75EF6",
+    "commit": "local-working-tree",
+    "runner": "local-sandbox",
+    "node_version": "v22.23.5",
+    "duracao_ms": 1,
+    "timestamp": "2026-12-16T17:04:57.645Z",
+    "assinatura_ed25519": "F8isFLzXNlJHufVghmapjNpY2XQX7bny7_scyOqCHKq6_cdvUNTclatNcCIQN3dHdq3HIl0JFsS1QMscfImHAg",
+    "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA6nkFnu7N4wI65oQt9T0vZaoKzqKfkMGQcFy47ETg8qE=\n-----END PUBLIC KEY-----\n"
+  },
+  "outputPayload": {
+    "packageSha256": "E14F5BAAF08309CAF4FDB5C09BD6D8948F9F47C7FA0117B44F8610F7B2D23557",
+    "auditScriptSha256": "1FED0949A9B45DE4965DFBE3CF59EF64D09C44120C32BA0C320595D5C5D633BB",
+    "distPresent": true,
+    "distIndexSha256": "139E58DB363517EAD974A14F30D9B0053CF84E28911AFE7102737C3AA684D393",
+    "coverageSummarySha256": "2494E5D6636F40C20042E0B4001AAB490CA511BE997F6BD062D3C1C02072AD3B"
+  },
+  "verify": {
+    "valid": true,
+    "reason": "Assinatura Ed25519 e hashes SHA-256 verificados."
+  }
+}
