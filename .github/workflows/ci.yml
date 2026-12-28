@@ -208,7 +208,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://elan.lean-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
+          curl -fsSL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
 
@@ -244,10 +244,15 @@ jobs:
           lean --version
           lean proof/optical/Main.lean
 
-      - name: Install Z3 and check optical constraints
+      - name: Install Z3 (venv PEP 668-safe) and check optical constraints
+        shell: bash
         run: |
-          python3 -m pip install --user z3-solver
-          python3 proof/optical/check_constraints.py
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-venv
+          python3 -m venv /tmp/venv-optical-z3
+          /tmp/venv-optical-z3/bin/pip install --upgrade pip z3-solver
+          /tmp/venv-optical-z3/bin/python proof/optical/check_constraints.py
 
       - name: Upload Bend and HVM2 native binaries
         uses: actions/upload-artifact@v4
@@ -257,11 +262,111 @@ jobs:
             /tmp/parametrix-optical-graph
             /tmp/parametrix-hvm/optical_graph
 
+  cad-cae-formal-toolchain:
+    name: FreeCAD + Gmsh + CalculiX + Lean4 + Z3 toolchain
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: ci-gate
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FreeCAD, Gmsh, CalculiX and Python venv
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            freecad \
+            gmsh \
+            calculix-ccx \
+            python3-venv \
+            xvfb
+          command -v freecadcmd
+          command -v gmsh
+          command -v ccx
+          xvfb-run -a freecadcmd --version || true
+          gmsh --version
+          ccx -v || true
+
+      - name: Cache Lean 4 toolchain (elan)
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: ${{ runner.os }}-elan-lean4-stable
+
+      - name: Install Lean 4 (stable) via elan
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$HOME/.elan/bin/lean" ]]; then
+            curl -fsSL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:stable
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Verify Fuel-Flex invariants in Lean 4
+        run: |
+          lean --version
+          lean formal/FuelFlexSwitch.lean
+
+      - name: Install Z3 SMT (PEP 668-safe venv) and verify Fuel-Flex constraints
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/venv-formal
+          /tmp/venv-formal/bin/pip install --upgrade pip z3-solver
+          /tmp/venv-formal/bin/python formal/verify_fuel_flex_z3.py
+
+      - name: Compile harness and run stdlib CAD_ONLY benchmark tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile harness/parametrix_mcp_bridge.py harness/test_parametrix_mcp_bridge.py
+          python3 -m unittest discover -s benchmarks/cad-only-vs-frontier -p "test_*.py" -v
+
+      - name: Record installed binary versions manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          /tmp/venv-formal/bin/python - <<'PY' > artifacts/ci-toolchain-versions.json
+          import json, shutil, subprocess, z3
+
+          def ver(cmd):
+              try:
+                  p = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                  out = (p.stdout or p.stderr).strip().splitlines()
+                  return out[0] if out else f"exit={p.returncode}"
+              except Exception as exc:
+                  return f"error: {exc}"
+
+          print(json.dumps({
+              "freecadcmd": shutil.which("freecadcmd"),
+              "freecadcmd_version": ver(["xvfb-run", "-a", "freecadcmd", "--version"]),
+              "gmsh": shutil.which("gmsh"),
+              "gmsh_version": ver(["gmsh", "--version"]),
+              "ccx": shutil.which("ccx"),
+              "ccx_version": ver(["ccx", "-v"]),
+              "lean": shutil.which("lean"),
+              "lean_version": ver(["lean", "--version"]),
+              "z3_version": z3.get_version_string(),
+          }, indent=2))
+          PY
+          cat artifacts/ci-toolchain-versions.json
+
+      - name: Upload CI toolchain versions manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-toolchain-versions
+          path: artifacts/ci-toolchain-versions.json
+
   pr-release-gate:
     name: PR Release Gate (100% Coverage Green)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [ci-gate, integration-stress-perf, k6-contract, optical-formal-toolchain]
+    needs: [ci-gate, integration-stress-perf, k6-contract, optical-formal-toolchain, cad-cae-formal-toolchain]
     if: always()
 
     steps:
@@ -271,8 +376,9 @@ jobs:
           echo "integration-stress-perf=${{ needs.integration-stress-perf.result }}"
           echo "k6-contract=${{ needs.k6-contract.result }}"
           echo "optical-formal-toolchain=${{ needs.optical-formal-toolchain.result }}"
-          if [[ "${{ needs.ci-gate.result }}" != "success" || "${{ needs.integration-stress-perf.result }}" != "success" || "${{ needs.k6-contract.result }}" != "success" || "${{ needs.optical-formal-toolchain.result }}" != "success" ]]; then
-            echo "::error::PR bloqueado: cobertura < 100% ou falha nos testes unitários, integração, stress/performance, k6 ou toolchain formal."
+          echo "cad-cae-formal-toolchain=${{ needs.cad-cae-formal-toolchain.result }}"
+          if [[ "${{ needs.ci-gate.result }}" != "success" || "${{ needs.integration-stress-perf.result }}" != "success" || "${{ needs.k6-contract.result }}" != "success" || "${{ needs.optical-formal-toolchain.result }}" != "success" || "${{ needs.cad-cae-formal-toolchain.result }}" != "success" ]]; then
+            echo "::error::PR bloqueado: cobertura < 100% ou falha nos testes unitários, integração, stress/performance, k6 ou toolchain formal/CAD/CAE."
             exit 1
           fi
-          echo "PR LIBERADO: 100% de cobertura verde e todos os suites (unitário, integração, stress, performance, k6 e provas formais) aprovados."
+          echo "PR LIBERADO: 100% de cobertura verde e todos os suites (unitário, integração, stress, performance, k6 e provas formais/CAD/CAE) aprovados."
