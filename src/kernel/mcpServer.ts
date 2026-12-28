@@ -293,6 +293,7 @@ export const MCP_TOOLS_CATALOG: McpToolDefinition[] = [
           enum: ['uniform-pressure', 'center-point', 'torsion-tip'],
         },
         showHeatmap: { type: 'boolean', default: true },
+        compact: { type: 'boolean', default: false },
       },
     },
     exampleArgs: {

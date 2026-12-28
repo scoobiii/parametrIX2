@@ -653,6 +653,11 @@ const MCP_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
           type: Type.BOOLEAN,
           description: 'Ativa o modo Mapa de Calor de Estresse FEA na viewport 3D.',
         },
+        compact: {
+          type: Type.BOOLEAN,
+          description:
+            'Se true, omite stressColors e vertexStressesMpa retornando apenas escalares FEA (< 1 KB) para LLMs de contexto curto (ex.: Qwen 0.5B).',
+        },
       },
     },
   },
@@ -1686,6 +1691,38 @@ LLMs não conseguem ler binários proprietários do Autodesk Inventor (\`.ipt\` 
             'all',
             profile
           );
+          if (args.compact === true) {
+            const compactFea = {
+              materialName: fea.materialName,
+              yieldStrengthMpa: fea.yieldStrengthMpa,
+              youngsModulusGpa: fea.youngsModulusGpa,
+              loadNewtons: fea.loadNewtons,
+              supportMode: fea.supportMode,
+              loadPattern: fea.loadPattern,
+              isolatedScope: fea.isolatedScope,
+              maxStressMpa: fea.maxStressMpa,
+              meanStressMpa: fea.meanStressMpa,
+              minStressMpa: fea.minStressMpa,
+              maxDeflectionMm: fea.maxDeflectionMm,
+              safetyFactor: fea.safetyFactor,
+              totalMassKg: fea.totalMassKg,
+              stiffnessToMass: fea.stiffnessToMass,
+              criticalLocationMm: fea.criticalLocationMm,
+              status: fea.status,
+              complianceNote: fea.complianceNote,
+              vertexCount: fea.vertexStressesMpa.length,
+              elementStressCount: fea.elementStresses.length,
+              timestamp: fea.timestamp,
+            };
+            return rpcOk({
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({ mode: 'server-stateless-compact', fea: compactFea }),
+                },
+              ],
+            });
+          }
           return rpcOk({
             content: [{ type: 'text', text: JSON.stringify({ mode: 'server-stateless', fea }, null, 2) }],
           });
