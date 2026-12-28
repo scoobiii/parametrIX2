@@ -283,8 +283,8 @@ class ParametrixRealHarness:
         openai_api_key: str | None = None,
         timeout_s: float = 120.0,
         ring_buffer_size: int = 4,
-        use_json_schema: bool = True,
-        max_tokens: int = 256,
+        use_json_schema: bool = False,
+        max_tokens: int = 384,
     ):
         if ring_buffer_size < 2:
             raise ValueError("ring_buffer_size deve ser >= 2.")
@@ -471,12 +471,14 @@ class ParametrixRealHarness:
                         )
                     except (ValueError, TimeoutError, urllib.error.URLError, json.JSONDecodeError, OSError) as exc:
                         err_msg = str(exc)[:220]
+                        print(f"[RETRY step={step_id} attempt={attempt}] {err_msg}", flush=True)
                         history_ring.append(f"<|im_start|>user\n<|vuc_reject: {err_msg}|><|im_end|>\n")
                         msg_ring.append({"role": "user", "content": f"VUC_REJECT: {err_msg}. Corrija o JSON."})
                         continue
 
                     raw_json = step.to_json()
                     if step.mcp_tool != expected_tool:
+                        print(f"[RETRY step={step_id} attempt={attempt}] tool={step.mcp_tool} != {expected_tool}", flush=True)
                         history_ring.append(
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
                             f"<|im_start|>user\n<|vuc_reject: Esperado {expected_tool}|><|im_end|>\n"
@@ -538,6 +540,7 @@ class ParametrixRealHarness:
                         err_msg = rpc_resp.get("error", {}).get(
                             "message", "Falha Jacobiano/GD&T/Overhang LPBF"
                         )
+                        print(f"[VUC_REJECT step={step_id} attempt={attempt}] {err_msg}", flush=True)
                         history_ring.append(
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
                             f"<|im_start|>user\n<|vuc_reject: {err_msg}|><|im_end|>\n"
@@ -588,8 +591,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prompt-file", type=Path, default=Path("prompts/client_deliverable_ugee1000br.txt"))
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--ring-buffer-size", type=int, default=4, help="Máximo de mensagens recentes no ring buffer.")
-    parser.add_argument("--max-tokens", type=int, default=256)
-    parser.add_argument("--no-json-schema", action="store_true", help="Desativa response_format json_schema.")
+    parser.add_argument("--max-tokens", type=int, default=384)
+    parser.add_argument("--json-schema", action="store_true", help="Ativa response_format json_schema strict (opt-in).")
     parser.add_argument("--no-video", action="store_true")
     args = parser.parse_args(argv)
 
@@ -602,7 +605,7 @@ def main(argv: list[str] | None = None) -> int:
         openai_api_key=api_key,
         timeout_s=args.timeout,
         ring_buffer_size=args.ring_buffer_size,
-        use_json_schema=not args.no_json_schema,
+        use_json_schema=args.json_schema,
         max_tokens=args.max_tokens,
     )
     harness.execute_certified_build(prompt_text, record_video=not args.no_video)
