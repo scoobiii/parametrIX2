@@ -10,6 +10,7 @@ Suporta dois backends reais sem mocks:
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from dataclasses import dataclass
 import json
 import os
@@ -42,6 +43,59 @@ ALLOWED_BLISK_SEQUENCE: tuple[str, ...] = (
     "cad.boolean_fuse_blisk",
     "vuc.run_scoobiii_certification",
 )
+
+
+def build_step_json_schema(step_id: int, expected_tool: str) -> dict[str, Any]:
+    """Strict JSON Schema for llama-server GBNF / OpenAI response_format constrained decoding."""
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "step_id",
+            "mcp_tool",
+            "segment_norm",
+            "tolerance_class",
+            "material",
+            "params",
+            "stop_token",
+        ],
+        "properties": {
+            "step_id": {"type": "integer", "const": step_id},
+            "mcp_tool": {"type": "string", "const": expected_tool},
+            "segment_norm": {"type": "string", "const": "Aeroespacial AS9100"},
+            "tolerance_class": {"type": "string", "const": "ISO 2768-f"},
+            "material": {"type": "string", "const": "Titânio"},
+            "stop_token": {"type": "string", "const": "<|vuc_check|>"},
+            "params": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "architecture",
+                    "manufacturing_process",
+                    "dim_hub_radius_mm",
+                    "dim_tip_radius_mm",
+                    "axial_length_mm",
+                    "blade_count",
+                    "twist_angle_deg",
+                    "fillet_radius_mm",
+                    "trailing_edge_min_mm",
+                    "overhang_min_deg",
+                ],
+                "properties": {
+                    "architecture": {"type": "string", "const": "Peça Única (Blisk)"},
+                    "manufacturing_process": {"type": "string", "const": "LPBF"},
+                    "dim_hub_radius_mm": {"type": "number", "minimum": 40.0, "maximum": 150.0},
+                    "dim_tip_radius_mm": {"type": "number", "minimum": 100.0, "maximum": 300.0},
+                    "axial_length_mm": {"type": "number", "minimum": 30.0, "maximum": 200.0},
+                    "blade_count": {"type": "integer", "minimum": 16, "maximum": 64},
+                    "twist_angle_deg": {"type": "number", "minimum": 10.0, "maximum": 45.0},
+                    "fillet_radius_mm": {"type": "number", "minimum": 1.0, "maximum": 12.0},
+                    "trailing_edge_min_mm": {"type": "number", "minimum": 0.4, "maximum": 5.0},
+                    "overhang_min_deg": {"type": "number", "minimum": 45.0, "maximum": 90.0},
+                },
+            },
+        },
+    }
 
 
 def _check_float_range(name: str, value: Any, lo: float, hi: float) -> float:
@@ -227,14 +281,22 @@ class ParametrixRealHarness:
         openai_base_url: str | None = None,
         openai_model: str = "qwen2.5-coder-0.5b-instruct",
         openai_api_key: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float = 120.0,
+        ring_buffer_size: int = 4,
+        use_json_schema: bool = True,
+        max_tokens: int = 256,
     ):
+        if ring_buffer_size < 2:
+            raise ValueError("ring_buffer_size deve ser >= 2.")
         self.base_url = base_url.rstrip("/")
         self.mcp_endpoint = f"{self.base_url}/api/mcp"
         self.openai_base_url = openai_base_url.rstrip("/") if openai_base_url else None
         self.openai_model = openai_model
         self.openai_api_key = openai_api_key
         self.timeout_s = timeout_s
+        self.ring_buffer_size = ring_buffer_size
+        self.use_json_schema = use_json_schema
+        self.max_tokens = max_tokens
         self.backend = "openai-http" if self.openai_base_url else "outlines-transformers"
         self.audit_dir = Path("audit_logs")
         self.audit_dir.mkdir(parents=True, exist_ok=True)
@@ -282,20 +344,29 @@ class ParametrixRealHarness:
         assert self.openai_base_url is not None
         endpoint = f"{self.openai_base_url}/chat/completions"
         step_hint = (
-            f"Retorne APENAS JSON com step_id={step_id}, mcp_tool='{expected_tool}', "
+            f"Retorne APENAS JSON AeroTurbineCADStep com step_id={step_id}, mcp_tool='{expected_tool}', "
             "segment_norm='Aeroespacial AS9100', tolerance_class='ISO 2768-f', material='Titânio', "
-            "stop_token='<|vuc_check|>' e objeto params válido (Blisk, LPBF, overhang_min_deg>=45)."
+            "stop_token='<|vuc_check|>' e params Blisk LPBF (overhang_min_deg>=45)."
         )
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.openai_model,
             "temperature": 0,
-            "max_tokens": 512,
+            "max_tokens": self.max_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 *user_messages,
                 {"role": "user", "content": step_hint},
             ],
         }
+        if self.use_json_schema:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "AeroTurbineCADStep",
+                    "strict": True,
+                    "schema": build_step_json_schema(step_id, expected_tool),
+                },
+            }
         headers = {"Content-Type": "application/json"}
         if self.openai_api_key:
             headers["Authorization"] = f"Bearer {self.openai_api_key}"
@@ -356,43 +427,62 @@ class ParametrixRealHarness:
         system_prompt = (
             "KERNEL PARAMETRIX CAD STUDIO (AS9100 · Peça Única Blisk LPBF). "
             "Responda APENAS JSON AeroTurbineCADStep. "
-            "PROIBIDO usar presets, bibliotecas prontas ou fir-tree. Overhang >= 45°. Apenas CAD."
+            "PROIBIDO presets ou fir-tree. Overhang >= 45°. Apenas CAD."
         )
-        history = (
-            f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
-            f"<|im_start|>user\n{client_prompt}<|im_end|>\n"
-        )
-        messages: list[dict[str, str]] = [{"role": "user", "content": client_prompt}]
+        compact_prompt = " ".join(client_prompt.split())
+        if len(compact_prompt) > 600:
+            compact_prompt = compact_prompt[:600] + "..."
+        history_ring: deque[str] = deque(maxlen=self.ring_buffer_size)
+        msg_ring: deque[dict[str, str]] = deque(maxlen=self.ring_buffer_size)
+        completed_steps: list[str] = []
+        last_verdict_sha = ""
         recorded_steps: list[dict[str, Any]] = []
 
+        def build_bounded_messages() -> list[dict[str, str]]:
+            state_line = (
+                f"VUC_STATE: concluídos={completed_steps or 'nenhum'} "
+                f"ultimo_sha256={last_verdict_sha[:12] or 'n/a'}"
+            )
+            return [
+                {"role": "user", "content": f"{compact_prompt}\n{state_line}"},
+                *list(msg_ring),
+            ]
+
+        def build_bounded_history() -> str:
+            header = (
+                f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
+                f"<|im_start|>user\n{compact_prompt}<|im_end|>\n"
+            )
+            return header + "".join(history_ring)
+
         def run_sequence(page: Any = None) -> None:
-            nonlocal history
+            nonlocal last_verdict_sha
             for step_id, expected_tool in enumerate(ALLOWED_BLISK_SEQUENCE, start=1):
                 approved = False
                 for attempt in range(1, 4):
                     t0 = time.perf_counter()
                     try:
                         step = self._generate_step(
-                            history_text=history,
+                            history_text=build_bounded_history(),
                             system_prompt=system_prompt,
-                            user_messages=messages,
+                            user_messages=build_bounded_messages(),
                             expected_tool=expected_tool,
                             step_id=step_id,
                         )
-                    except (ValueError, urllib.error.URLError, json.JSONDecodeError) as exc:
-                        err_msg = str(exc)
-                        history += f"<|im_start|>user\n<|vuc_reject: {err_msg}|><|im_end|>\n"
-                        messages.append({"role": "user", "content": f"VUC_REJECT: {err_msg}. Corrija o JSON."})
+                    except (ValueError, TimeoutError, urllib.error.URLError, json.JSONDecodeError, OSError) as exc:
+                        err_msg = str(exc)[:220]
+                        history_ring.append(f"<|im_start|>user\n<|vuc_reject: {err_msg}|><|im_end|>\n")
+                        msg_ring.append({"role": "user", "content": f"VUC_REJECT: {err_msg}. Corrija o JSON."})
                         continue
 
                     raw_json = step.to_json()
                     if step.mcp_tool != expected_tool:
-                        history += (
+                        history_ring.append(
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
                             f"<|im_start|>user\n<|vuc_reject: Esperado {expected_tool}|><|im_end|>\n"
                         )
-                        messages.append({"role": "assistant", "content": raw_json})
-                        messages.append({"role": "user", "content": f"VUC_REJECT: Esperado {expected_tool}."})
+                        msg_ring.append({"role": "assistant", "content": raw_json})
+                        msg_ring.append({"role": "user", "content": f"VUC_REJECT: Esperado {expected_tool}."})
                         continue
 
                     rpc_resp = self._call_mcp_rpc(step.mcp_tool, step.params, req_id=step_id * 10 + attempt)
@@ -403,19 +493,25 @@ class ParametrixRealHarness:
                         and result.get("partitionOfUnity", False)
                         and result.get("lpbfSelfSupporting", False)
                     )
+                    verdict_sha = (
+                        result.get("verdictSha256")
+                        or rpc_resp.get("error", {}).get("data", {}).get("verdictSha256")
+                        or ""
+                    )
 
                     log_record = {
                         "timestamp": time.time(),
                         "backend": self.backend,
                         "model": self.openai_model if self.openai_base_url else "Qwen/Qwen2.5-Coder-0.5B-Instruct",
+                        "ring_buffer_size": self.ring_buffer_size,
+                        "json_schema_mode": self.use_json_schema if self.openai_base_url else False,
                         "step": step_id,
                         "attempt": attempt,
                         "mcp_tool": step.mcp_tool,
                         "architecture": "Peça Única (Blisk)",
                         "process": "LPBF",
                         "params": step.params,
-                        "verdict_sha256": result.get("verdictSha256")
-                        or rpc_resp.get("error", {}).get("data", {}).get("verdictSha256"),
+                        "verdict_sha256": verdict_sha or None,
                         "vuc_jacobian_ok": result.get("jacobianPositive"),
                         "vuc_sf_ok": result.get("safetyFactorPass"),
                         "vuc_lpbf_overhang_deg": result.get("overhangAngleDeg"),
@@ -425,12 +521,14 @@ class ParametrixRealHarness:
                         f.write(json.dumps(log_record, ensure_ascii=False) + "\n")
 
                     if "error" not in rpc_resp and vuc_valid:
-                        history += (
+                        completed_steps.append(step.mcp_tool)
+                        last_verdict_sha = str(verdict_sha)
+                        history_ring.append(
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
                             "<|im_start|>user\n<|vuc_pass: Blisk_LPBF_Overhang>=45_Jacobiano>0_OK|><|im_end|>\n"
                         )
-                        messages.append({"role": "assistant", "content": raw_json})
-                        messages.append({"role": "user", "content": "VUC_PASS. Avance para o próximo step."})
+                        msg_ring.append({"role": "assistant", "content": f"OK {step.mcp_tool}"})
+                        msg_ring.append({"role": "user", "content": "VUC_PASS. Avance para o próximo step."})
                         if page is not None:
                             page.wait_for_timeout(800)
                         recorded_steps.append(log_record)
@@ -440,12 +538,12 @@ class ParametrixRealHarness:
                         err_msg = rpc_resp.get("error", {}).get(
                             "message", "Falha Jacobiano/GD&T/Overhang LPBF"
                         )
-                        history += (
+                        history_ring.append(
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
                             f"<|im_start|>user\n<|vuc_reject: {err_msg}|><|im_end|>\n"
                         )
-                        messages.append({"role": "assistant", "content": raw_json})
-                        messages.append({"role": "user", "content": f"VUC_REJECT: {err_msg}."})
+                        msg_ring.append({"role": "assistant", "content": raw_json})
+                        msg_ring.append({"role": "user", "content": f"VUC_REJECT: {err_msg}."})
 
                 if not approved:
                     raise RuntimeError(f"HOMOLOGAÇÃO BLOQUEADA NO STEP {step_id}: {expected_tool}")
@@ -488,7 +586,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--openai-api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--prompt-file", type=Path, default=Path("prompts/client_deliverable_ugee1000br.txt"))
-    parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--ring-buffer-size", type=int, default=4, help="Máximo de mensagens recentes no ring buffer.")
+    parser.add_argument("--max-tokens", type=int, default=256)
+    parser.add_argument("--no-json-schema", action="store_true", help="Desativa response_format json_schema.")
     parser.add_argument("--no-video", action="store_true")
     args = parser.parse_args(argv)
 
@@ -500,6 +601,9 @@ def main(argv: list[str] | None = None) -> int:
         openai_model=args.openai_model,
         openai_api_key=api_key,
         timeout_s=args.timeout,
+        ring_buffer_size=args.ring_buffer_size,
+        use_json_schema=not args.no_json_schema,
+        max_tokens=args.max_tokens,
     )
     harness.execute_certified_build(prompt_text, record_video=not args.no_video)
     return 0
