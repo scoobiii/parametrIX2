@@ -41,6 +41,18 @@ function resolveTsxInvocation() {
   }
 }
 
+function handleSpawnError(bin, err) {
+  if (err && err.code === 'ENOENT') {
+    const hint = bin === 'tsx'
+      ? 'Execute "npm ci" na raiz do projeto para instalar as dependências locais.'
+      : `Verifique se "${bin}" está instalado e disponível no PATH.`;
+    console.error(`[parametrix-cli] Executável não encontrado: "${bin}". ${hint}`);
+  } else {
+    console.error(`[parametrix-cli] Falha ao iniciar "${bin}": ${err?.message || String(err)}`);
+  }
+  process.exitCode = 1;
+}
+
 function runSubprocess(binArgs) {
   const { bin, prefixArgs } = resolveTsxInvocation();
   const child = spawn(bin, [...prefixArgs, ...binArgs], {
@@ -51,8 +63,11 @@ function runSubprocess(binArgs) {
       NODE_OPTIONS: process.env.NODE_OPTIONS || '--max-old-space-size=384',
     },
   });
+  child.on('error', (err) => handleSpawnError(bin, err));
   child.on('exit', (code) => {
-    process.exitCode = code ?? 0;
+    if (process.exitCode === undefined || process.exitCode === 0) {
+      process.exitCode = code ?? 0;
+    }
   });
 }
 
@@ -69,7 +84,12 @@ if (command === '--version' || command === '-v' || command === 'version') {
     stdio: 'inherit',
     env: process.env,
   });
-  child.on('exit', (code) => { process.exitCode = code ?? 0; });
+  child.on('error', (err) => handleSpawnError('python3', err));
+  child.on('exit', (code) => {
+    if (process.exitCode === undefined || process.exitCode === 0) {
+      process.exitCode = code ?? 0;
+    }
+  });
 } else if (command === 'vuc') {
   runSubprocess(['scripts/generate_vuc_proof.ts']);
 } else if (command === 'verify') {

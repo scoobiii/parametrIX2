@@ -48,6 +48,7 @@ npm run dev
 | **Quantificador de Erros Incremental** | `160.000` casos (`Run #3`) | `proof/error-space-summary.md` — `0` falhas de invariante em `PROTO`, `GOV`, `GEOM`, `PHYS`, `SEC`; **`8.333` blind spots em `SEM`** reportados explicitamente. |
 | **Kernel NURBS & SCOOBIII / VUC** | Protótipo verificável | `src/kernel/scoobiiiVuc.ts`, `src/kernel/curvatureOptimizer.ts`, `src/kernel/layerTolerances.ts` — Partição da Unidade Cox-de Boor, Jacobiano positivo, Von Mises, `SF >= 1.50` e `ISO 2768-f`. |
 | **Prova Formal VUC (`SHA-256` + `Ed25519`)** | Verificado | `proof/vuc-latest.json`, `npm run vuc:proof`, `GET /api/vuc/latest-proof`, `POST /api/vuc/formal-verify`. |
+| **Contrato Zod v4 + `strict: true` (`CAD_ONLY`)** | Verificado | `src/server/mcpJsonRpcSchema.ts` (validação JSON-RPC 2.0 + `allowPresets=false` + `phaseLock="CAD_ONLY"` + `verdictSha256`) e `npm run lint:cad-strict` (`tsconfig.cad-strict.json`, 0 erros). |
 | **UGEE1000BR (Blisk LPBF · `CAD_ONLY`)** | `PASS` (kernel) / `BLOCKED` (requisitos) | Malha protótipo `18.760` triângulos (`audit:cad`), certificado `SCOOBIII-VUC-98CD-D4C9`, resíduo `0`. Produção permanece **bloqueada** (`npm run ugee:validate`) por entradas ausentes de turbomáquina. |
 | **CD1 — GPA Osasco (BIM + Terreno DEM)** | `UNVERIFIED` (aberto) | `3.620` triângulos fechados (`audit:cad`) + `src/kernel/osmTerrainInfraKernel.ts`, `src/components/OsmInfraTerrainCard.tsx`, `GET /api/gis/search` (Nominatim) e `POST /api/gis/osm-infra` (relevo real **Copernicus GLO-90 DEM** em `SIRGAS 2000 / UTM 23S`, Overpass com 3 mirrors e importador offline `.geojson` / Overpass `.json`). Em Osasco (`-23.4934, -46.7745`, raio `450 m`), relevo medido de `729 m` a `780 m` (`Δ51 m`). |
 | **Python Harness (`Qwen2.5-Coder-0.5B`)** | Implementado | `harness/parametrix_mcp_bridge.py` conecta `Qwen2.5-Coder-0.5B-Instruct` ao `POST /api/mcp` em JSON-RPC 2.0. |
@@ -76,6 +77,7 @@ npm run ugee:validate
 
 # 5. TypeScript estrito, testes, build, cobertura e prova VUC
 npm run lint
+npm run lint:cad-strict
 npm test
 npm run build
 npm run vuc:proof

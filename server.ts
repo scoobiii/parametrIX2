@@ -167,6 +167,10 @@ import {
   isAeroBliskToolName,
 } from './src/server/mcpAeroCadHandler';
 import {
+  parseJsonRpcRequest,
+  parseToolsCallParams,
+} from './src/server/mcpJsonRpcSchema';
+import {
   buildUserFolderSlug,
   deleteUserProjectFile,
   ensureUserProjectFolder,
@@ -1486,9 +1490,8 @@ LLMs não conseguem ler binários proprietários do Autodesk Inventor (\`.ipt\` 
   });
 
   app.post('/api/mcp', async (req, res) => {
-    const body = req.body ?? {};
-    const id = body.id ?? null;
-    const method = typeof body.method === 'string' ? body.method : '';
+    const parsedEnvelope = parseJsonRpcRequest(req.body);
+    const id = parsedEnvelope.id;
     const baseUrl = `${req.protocol}://${req.get('host') || `localhost:${PORT}`}`;
 
     const rpcOk = (result: unknown) =>
@@ -1504,6 +1507,12 @@ LLMs não conseguem ler binários proprietários do Autodesk Inventor (\`.ipt\` 
         id,
         error: { code, message, ...(data !== undefined ? { data } : {}) },
       });
+
+    if (!parsedEnvelope.ok) {
+      return rpcErr(parsedEnvelope.code, parsedEnvelope.message, { issues: parsedEnvelope.issues });
+    }
+    const { method, params } = parsedEnvelope;
+    const body = { params };
 
     try {
       if (method === 'initialize') {
@@ -1563,8 +1572,12 @@ LLMs não conseguem ler binários proprietários do Autodesk Inventor (\`.ipt\` 
       }
 
       if (method === 'tools/call') {
-        const toolName = String(body.params?.name || '');
-        const args = (body.params?.arguments ?? {}) as Record<string, unknown>;
+        const parsedCall = parseToolsCallParams(body.params);
+        if (!parsedCall.ok) {
+          return rpcErr(parsedCall.code, parsedCall.message, { issues: parsedCall.issues });
+        }
+        const toolName = parsedCall.name;
+        const args = parsedCall.arguments;
 
         if (isAeroBliskToolName(toolName)) {
           const aeroResult = handleAeroCadMcpToolCall(toolName, args);

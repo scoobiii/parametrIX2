@@ -1687,7 +1687,7 @@ function appendFacadePilasters(
   pilDepth: number
 ): void {
   for (let i = 0; i < count; i++) {
-    const t = count === 1 ? 0.5 : i / (count - 1);
+    const t = i / Math.max(1, count - 1);
     const px = x0 + 0.5 + t * Math.max(0.5, sx - 1 - pilW);
     appendBoxTriangles(out, px, y0 - pilDepth - 0.05, z0, pilW, pilDepth, sz);
     appendBoxTriangles(out, px, y0 + sy + 0.05, z0, pilW, pilDepth, sz);

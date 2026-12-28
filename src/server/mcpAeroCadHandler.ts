@@ -15,6 +15,11 @@ import {
   UGEE1000BR_MIN_TRAILING_EDGE_MM,
 } from '../kernel/turbineArchitecture';
 import type { FeaSettings, ParametricDesignParams } from '../types/cad';
+import {
+  JSON_RPC_ERROR_CODES,
+  computeMcpVerdictHash,
+  validateAeroBliskToolArgs,
+} from './mcpJsonRpcSchema';
 
 export interface AeroCadMcpToolSpec {
   name: string;
@@ -136,91 +141,96 @@ function appendAuditRouteLog(record: Record<string, unknown>) {
   }
 }
 
-function readNum(val: unknown, fallback: number): number {
-  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
-}
-
 export function handleAeroCadMcpToolCall(
   toolName: string,
   rawArgs: Record<string, unknown>
 ): AeroCadMcpResult {
   const startedAt = Date.now();
-  const args = rawArgs ?? {};
-
-  // Rule 1: Strictly forbid preset loading or external model shortcuts
-  if (args.allowPresets === true || typeof args.presetId === 'string') {
-    const errRecord = {
+  const validated = validateAeroBliskToolArgs(rawArgs);
+  if (!validated.ok) {
+    const verdictSha256 = computeMcpVerdictHash({
+      toolName,
+      status: 'REJECTED',
+      code: validated.code,
+      message: validated.message,
+    });
+    appendAuditRouteLog({
       timestamp: Date.now() / 1000,
       mcp_tool: toolName,
       status: 'REJECTED',
-      code: -32001,
-      reason: 'allowPresets=true proibido pela regra AS9100 / UGEE1000BR',
-    };
-    appendAuditRouteLog(errRecord);
+      code: validated.code,
+      reason: validated.message,
+      verdict_sha256: verdictSha256,
+    });
     return {
       ok: false,
-      code: -32001,
-      message:
-        'PRESET_FORBIDDEN: É estritamente proibido carregar presets prontos ou modelos externos (allowPresets deve ser false).',
+      code: validated.code,
+      message: validated.message,
+      data: { verdictSha256, issues: validated.issues },
     };
   }
-
-  // Rule 2: Enforce CAD_ONLY phase lock
-  if (typeof args.phaseLock === 'string' && args.phaseLock !== 'CAD_ONLY') {
-    return {
-      ok: false,
-      code: -32002,
-      message: `PHASE_LOCK_VIOLATION: Fase travada em CAD_ONLY (recebido '${args.phaseLock}'). Não acione CAM CNC, KUKA ou LCA.`,
-    };
-  }
+  const args = validated.args;
 
   // Rule 3: Explicitly reject removed Fir-Tree tool in Blisk LPBF architecture
   if (toolName === FORBIDDEN_FIRTREE_MCP_TOOL) {
+    const message =
+      'VUC_REJECT: Arquitetura UGEE1000BR alterada para Peça Única (Blisk) via LPBF. A tool cad.apply_magic_pen_firtree foi removida; utilize cad.boolean_fuse_blisk.';
+    const verdictSha256 = computeMcpVerdictHash({
+      toolName,
+      status: 'VUC_REJECT',
+      code: JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND,
+      message,
+    });
     const errRecord = {
       timestamp: Date.now() / 1000,
       mcp_tool: toolName,
       status: 'VUC_REJECT',
-      code: -32601,
+      code: JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND,
       reason: 'Arquitetura UGEE1000BR alterada para Peça Única (Blisk) via LPBF; fir-tree desabilitado.',
+      verdict_sha256: verdictSha256,
     };
     appendAuditRouteLog(errRecord);
     return {
       ok: false,
-      code: -32601,
-      message:
-        'VUC_REJECT: Arquitetura UGEE1000BR alterada para Peça Única (Blisk) via LPBF. A tool cad.apply_magic_pen_firtree foi removida; utilize cad.boolean_fuse_blisk.',
+      code: JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND,
+      message,
+      data: { verdictSha256 },
     };
   }
 
   if (!AERO_BLISK_MCP_TOOLS.some((t) => t.name === toolName)) {
     return {
       ok: false,
-      code: -32601,
+      code: JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND,
       message: `Tool '${toolName}' não encontrada no manipulador aero CAD.`,
     };
   }
 
-  const hubRadiusMm = readNum(args.dim_hub_radius_mm, UGEE1000BR_BLISK_LPBF_CONFIG.dim_hub_radius_mm);
-  const tipRadiusMm = readNum(args.dim_tip_radius_mm, UGEE1000BR_BLISK_LPBF_CONFIG.dim_tip_radius_mm);
-  const axialLengthMm = readNum(args.axial_length_mm, UGEE1000BR_BLISK_LPBF_CONFIG.axial_length_mm);
-  const bladeCount = Math.round(readNum(args.blade_count, UGEE1000BR_BLISK_LPBF_CONFIG.blade_count));
-  const twistAngleDeg = readNum(args.twist_angle_deg, UGEE1000BR_BLISK_LPBF_CONFIG.twist_angle_deg);
-  const filletRadiusMm = readNum(args.fillet_radius_mm, UGEE1000BR_BLISK_LPBF_CONFIG.fillet_radius_mm);
-  const trailingEdgeMm = readNum(
-    args.trailing_edge_min_mm,
-    UGEE1000BR_BLISK_LPBF_CONFIG.trailing_edge_min_mm
-  );
+  const hubRadiusMm = args.dim_hub_radius_mm ?? UGEE1000BR_BLISK_LPBF_CONFIG.dim_hub_radius_mm;
+  const tipRadiusMm = args.dim_tip_radius_mm ?? UGEE1000BR_BLISK_LPBF_CONFIG.dim_tip_radius_mm;
+  const axialLengthMm = args.axial_length_mm ?? UGEE1000BR_BLISK_LPBF_CONFIG.axial_length_mm;
+  const bladeCount = args.blade_count ?? UGEE1000BR_BLISK_LPBF_CONFIG.blade_count;
+  const twistAngleDeg = args.twist_angle_deg ?? UGEE1000BR_BLISK_LPBF_CONFIG.twist_angle_deg;
+  const filletRadiusMm = args.fillet_radius_mm ?? UGEE1000BR_BLISK_LPBF_CONFIG.fillet_radius_mm;
+  const trailingEdgeMm =
+    args.trailing_edge_min_mm ?? UGEE1000BR_BLISK_LPBF_CONFIG.trailing_edge_min_mm;
   const explicitOverhangMinDeg =
-    typeof args.overhang_min_deg === 'number' && Number.isFinite(args.overhang_min_deg)
-      ? args.overhang_min_deg
-      : Math.max(45, 90 - Math.abs(twistAngleDeg));
+    args.overhang_min_deg ?? Math.max(45, 90 - Math.abs(twistAngleDeg));
 
   // Physical radial clearance check
   if (tipRadiusMm < hubRadiusMm + 20.0) {
+    const message = `VUC_REJECT: Raio da ponta (${tipRadiusMm}mm) deve superar o cubo (${hubRadiusMm}mm) em pelo menos 20.0mm.`;
+    const verdictSha256 = computeMcpVerdictHash({
+      toolName,
+      status: 'VUC_REJECT',
+      hubRadiusMm,
+      tipRadiusMm,
+    });
     return {
       ok: false,
-      code: -32003,
-      message: `VUC_REJECT: Raio da ponta (${tipRadiusMm}mm) deve superar o cubo (${hubRadiusMm}mm) em pelo menos 20.0mm.`,
+      code: JSON_RPC_ERROR_CODES.VUC_REJECT,
+      message,
+      data: { verdictSha256, hubRadiusMm, tipRadiusMm },
     };
   }
 
@@ -373,6 +383,17 @@ export function handleAeroCadMcpToolCall(
       reasons.push(`Raio concordância Blisk=${filletRadiusMm.toFixed(2)}mm < 1.00mm`);
     }
 
+    const verdictSha256 = computeMcpVerdictHash({
+      toolName,
+      status: 'VUC_REJECT',
+      jacobianPositive,
+      partitionOfUnity,
+      safetyFactor: fea.safetyFactor,
+      overhangDeg,
+      trailingEdgeMm,
+      filletRadiusMm,
+    });
+
     appendAuditRouteLog({
       timestamp: Date.now() / 1000,
       mcp_tool: toolName,
@@ -380,15 +401,17 @@ export function handleAeroCadMcpToolCall(
       vuc_jacobian_ok: jacobianPositive,
       vuc_sf_ok: safetyFactorPass,
       vuc_lpbf_overhang_deg: overhangDeg,
+      verdict_sha256: verdictSha256,
       latency_ms: Date.now() - startedAt,
       reasons,
     });
 
     return {
       ok: false,
-      code: -32003,
+      code: JSON_RPC_ERROR_CODES.VUC_REJECT,
       message: `VUC_REJECT: ${reasons.join(' | ')}`,
       data: {
+        verdictSha256,
         jacobianPositive,
         partitionOfUnity,
         safetyFactor: fea.safetyFactor,
@@ -398,6 +421,18 @@ export function handleAeroCadMcpToolCall(
       },
     };
   }
+
+  const verdictSha256 = computeMcpVerdictHash({
+    toolName,
+    status: 'VUC_PASS',
+    certificateId: proof.certificateId,
+    jacobianPositive,
+    partitionOfUnity,
+    safetyFactor: fea.safetyFactor,
+    overhangDeg,
+    trailingEdgeMm,
+    filletRadiusMm,
+  });
 
   const resultPayload: Record<string, unknown> = {
     tool: toolName,
@@ -410,6 +445,7 @@ export function handleAeroCadMcpToolCall(
     allowPresets: false,
     expectedSequence: UGEE1000BR_BLISK_MCP_SEQUENCE,
     certificateId: proof.certificateId,
+    verdictSha256,
     jacobianPositive,
     partitionOfUnity,
     safetyFactor: fea.safetyFactor,
@@ -439,6 +475,7 @@ export function handleAeroCadMcpToolCall(
     mcp_tool: toolName,
     status: 'VUC_PASS',
     certificateId: proof.certificateId,
+    verdict_sha256: verdictSha256,
     vuc_jacobian_ok: jacobianPositive,
     vuc_sf_ok: safetyFactorPass,
     vuc_lpbf_overhang_deg: overhangDeg,

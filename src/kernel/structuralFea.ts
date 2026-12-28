@@ -124,8 +124,6 @@ export function evaluateStructuralFea(
   const activeBounds = useImportedBox && importedModel ? importedModel.boundingBox : meshData.boundingBox;
 
   const bboxSize = activeBounds.size;
-  const halfX = Math.max(10, bboxSize[0] / 2);
-  const halfZ = Math.max(10, bboxSize[2] / 2);
   const thickness = Math.max(
     0.8,
     useImportedBox ? Math.max(params.thicknessMm, Math.min(18, bboxSize[0] * 0.045)) : surface.thicknessMm

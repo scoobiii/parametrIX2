@@ -49,8 +49,6 @@ export function inferDefaultLayerSpecs(params: {
         ? 'c'
         : 'm';
 
-  const preset = ISO_2768_CLASS_DEFAULTS[defaultClass];
-
   return Array.from(layerNames).map((layerName) => {
     const saved = existingSpecs[layerName];
     if (saved) return saved;

@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@/*": ["./*"]
+    }
+  },
+  "include": [
+    "src/server/mcpJsonRpcSchema.ts",
+    "src/server/mcpAeroCadHandler.ts",
+    "src/kernel/scoobiiiVuc.ts",
+    "src/kernel/layerTolerances.ts",
+    "src/kernel/osmTerrainInfraKernel.ts",
+    "tests/mcpJsonRpcSchema.test.ts"
+  ]
+}

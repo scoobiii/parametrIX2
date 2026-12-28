@@ -22,7 +22,7 @@ Responda sempre em português do Brasil, de forma técnica, objetiva e verificá
 
 ## 4. PROTOCOLO MCP ESTRITO & HARNESS
 - Toda comunicação de ferramentas entre o Harness (`Qwen2.5-Coder-0.5B-Instruct` via endpoint OpenAI-compatible) e o backend deve seguir **rigorosamente JSON-RPC 2.0** na rota `POST /api/mcp` (`jsonrpc: "2.0"`, `id`, `method`: `initialize` | `tools/list` | `tools/call`, `params`, e retorno com `result` ou `error` padrão `-32700`..`-32603`).
-- Valide todos os payloads de entrada e saída com esquemas estritos (**TypeScript + Zod** no backend Node quando `zod` estiver instalado, ou type guards explícitos; e **Pydantic v2** no Python Harness — já ativo em `harness/parametrix_mcp_bridge.py`).
+- Valide todos os payloads de entrada e saída com esquemas estritos (**TypeScript + Zod v4** em `src/server/mcpJsonRpcSchema.ts` / `POST /api/mcp` e **Pydantic v2** no Python Harness — ativo em `harness/parametrix_mcp_bridge.py`).
 - O Harness **não** tem autoridade para declarar geometria válida: apenas orquestra chamadas MCP e refina texto. Se o `llama-server` local estiver indisponível, registre erro de upstream explicitamente sem simular inferência.
 
 ## 5. GATE MATEMÁTICO DETERMINÍSTICO (SCOOBIII / VUC)
@@ -42,8 +42,8 @@ Nenhuma operação geométrica ou mutação de superfície é aceita sem valida�
 
 ## Nota de Aderência Atual (verificada no repositório)
 - **`PHASE_LOCK = "CAD_ONLY"`** adotado como regra de governança; fora deste arquivo, nada de CAM/KUKA/LCA/ERP/Frostbite foi alterado.
-- **`tsconfig.json`**: ainda **não** habilita `"strict": true` (lacuna real aberta; não ativado sem solicitação explícita para evitar quebras fora de escopo).
-- **`zod`**: ainda **não** consta em `package.json` (backend usa validação TypeScript explícita; Python Harness usa **Pydantic v2** com `@model_validator(mode="after")`).
+- **`tsconfig.json` vs `tsconfig.cad-strict.json`**: o `tsconfig.json` global ainda não habilita `"strict": true` (para evitar quebras fora de escopo), mas o núcleo `CAD_ONLY` + MCP já possui verificação estrita dedicada via `npm run lint:cad-strict` (`tsconfig.cad-strict.json`, com `strict`, `noImplicitAny`, `strictNullChecks`, `noUnusedLocals` e `noUnusedParameters`).
+- **`zod`**: instalado (`^4.6.7`) e aplicado em `src/server/mcpJsonRpcSchema.ts`, `src/server/mcpAeroCadHandler.ts` e `POST /api/mcp`; Python Harness usa **Pydantic v2** (`@model_validator(mode="after")`).
 - **Biblioteca de presets**: contém **`13` presets** atualmente (não `11`), incluindo `preset-iae-ugee1000br`.
 - **Node.js**: `package.json` / CI exigem `>= 24.15.0` (este sandbox roda `v22.24.0`).
 - **Branch `main` protegida:** toda alteração deve entrar via **Pull Request**, nunca push direto.
