@@ -219,22 +219,34 @@ def validate_cad_step_dict(raw: dict[str, Any]) -> ValidatedCADStep:
 
 def extract_json_object(text: str) -> dict[str, Any]:
     stripped = text.strip()
-    if stripped.startswith("```"):
-        lines = stripped.splitlines()
-        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
-            stripped = "\n".join(lines[1:-1]).strip()
+    if "```" in stripped:
+        parts = stripped.split("```")
+        for idx in range(1, len(parts), 2):
+            block = parts[idx].strip()
+            if block.lower().startswith("json"):
+                block = block[4:].strip()
+            try:
+                parsed = json.loads(block)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                continue
     try:
         parsed = json.loads(stripped)
         if isinstance(parsed, dict):
             return parsed
     except json.JSONDecodeError:
         pass
-    start = stripped.find("{")
-    end = stripped.rfind("}")
-    if start != -1 and end > start:
-        parsed = json.loads(stripped[start : end + 1])
-        if isinstance(parsed, dict):
-            return parsed
+    decoder = json.JSONDecoder()
+    pos = stripped.find("{")
+    while pos != -1:
+        try:
+            parsed, _ = decoder.raw_decode(stripped[pos:])
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+        pos = stripped.find("{", pos + 1)
     raise ValueError("LLM não retornou um objeto JSON válido.")
 
 
@@ -381,8 +393,14 @@ class ParametrixRealHarness:
         choices = body.get("choices") or []
         if not choices:
             raise ValueError("Endpoint OpenAI-compatível retornou resposta sem choices.")
-        content = str(choices[0].get("message", {}).get("content", ""))
-        parsed = extract_json_object(content)
+        choice = choices[0]
+        finish_reason = choice.get("finish_reason")
+        content = str(choice.get("message", {}).get("content", ""))
+        try:
+            parsed = extract_json_object(content)
+        except (ValueError, json.JSONDecodeError) as exc:
+            preview = " ".join(content.split())[:120]
+            raise ValueError(f"{exc} (finish_reason={finish_reason!r}, raw={preview!r})") from exc
         return validate_cad_step_dict(parsed)
 
     def _generate_step(
@@ -529,8 +547,13 @@ class ParametrixRealHarness:
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
                             "<|im_start|>user\n<|vuc_pass: Blisk_LPBF_Overhang>=45_Jacobiano>0_OK|><|im_end|>\n"
                         )
-                        msg_ring.append({"role": "assistant", "content": f"OK {step.mcp_tool}"})
-                        msg_ring.append({"role": "user", "content": "VUC_PASS. Avance para o próximo step."})
+                        msg_ring.append({"role": "assistant", "content": raw_json})
+                        msg_ring.append(
+                            {
+                                "role": "user",
+                                "content": "VUC_PASS. Avance para o próximo step mantendo apenas JSON AeroTurbineCADStep.",
+                            }
+                        )
                         if page is not None:
                             page.wait_for_timeout(800)
                         recorded_steps.append(log_record)

@@ -98,6 +98,7 @@ class ParametrixMcpBridgeTests(unittest.TestCase):
     def test_ring_buffer_bounds_context_in_execute_certified_build(self) -> None:
         observed_msg_counts: list[int] = []
         observed_state_lines: list[str] = []
+        observed_assistant_msgs: list[str] = []
 
         class LlmHandler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802
@@ -106,6 +107,9 @@ class ParametrixMcpBridgeTests(unittest.TestCase):
                 msgs = body["messages"]
                 observed_msg_counts.append(len(msgs))
                 observed_state_lines.append(msgs[1]["content"])
+                for msg in msgs:
+                    if msg.get("role") == "assistant":
+                        observed_assistant_msgs.append(msg["content"])
                 schema = body["response_format"]["json_schema"]["schema"]
                 step = {
                     "step_id": schema["properties"]["step_id"]["const"],
@@ -155,9 +159,60 @@ class ParametrixMcpBridgeTests(unittest.TestCase):
             self.assertEqual(len(steps), 5)
             # system + pinned prompt/VUC_STATE + at most 4 ring messages + step_hint = <= 7 always
             self.assertTrue(all(c <= 7 for c in observed_msg_counts), observed_msg_counts)
+            # Every assistant turn replayed in the ring must stay valid JSON (never plain text like "OK ...")
+            self.assertTrue(observed_assistant_msgs)
+            for content in observed_assistant_msgs:
+                self.assertIsInstance(json.loads(content), dict)
             # Last step's pinned state remembers prior 4 approved steps despite ring eviction
             self.assertIn("cad.boolean_fuse_blisk", observed_state_lines[-1])
             self.assertTrue(all(s["vuc_jacobian_ok"] is True and s["vuc_sf_ok"] is True for s in steps))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_extract_json_object_and_parse_error_diagnostics(self) -> None:
+        prose_fenced = "Aqui está o JSON:\n```json\n{\"ok\": true, \"step_id\": 2}\n```\nFim."
+        self.assertEqual(hb.extract_json_object(prose_fenced), {"ok": True, "step_id": 2})
+
+        class BadHandler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                resp = json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {"content": "OK cad.generate_twisted_blade"},
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), BadHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            harness = hb.ParametrixRealHarness(
+                openai_base_url=f"http://127.0.0.1:{port}/v1",
+                openai_model="qwen2.5-coder-0.5b-instruct",
+            )
+            with self.assertRaisesRegex(ValueError, r"finish_reason='stop'.*OK cad\.generate_twisted_blade"):
+                harness._generate_step_openai_http(
+                    system_prompt="SYS",
+                    user_messages=[{"role": "user", "content": "PROMPT"}],
+                    expected_tool="cad.generate_twisted_blade",
+                    step_id=2,
+                )
         finally:
             srv.shutdown()
             srv.server_close()
