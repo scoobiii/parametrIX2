@@ -103,16 +103,26 @@
   "publishConfig": {
     "access": "public"
   },
-  "files": [
-    "dist",
-    "packages",
-    "plugins",
-    "scripts/diagnose-environment.mjs",
-    "scripts/classify-tests.mjs",
-    "scripts/hermes/parametrix_mcp_stdio.py",
-    "README.md",
-    "LICENSE"
-  ],
+"files": [
+  "bin",
+  "dist",
+  "!dist/assets/aistudio/Screenshot_*",
+  "!dist/assets/aistudio/Paste_*",
+  "!dist/assets/aistudio/install_x5f_*",
+  "!dist/assets/aistudio/HX8*",
+  "packages",
+  "plugins",
+  "scripts/diagnose-environment.mjs",
+  "scripts/classify-tests.mjs",
+  "scripts/verify_cad_cli.ts",
+  "scripts/hermes/parametrix_mcp_stdio.py",
+  "src/kernel",
+  "server.ts",
+  "serverCadParser.ts",
+  "README.md",
+  "LICENSE"
+]
+,
   "exports": {
     ".": {
       "types": "./packages/core/src/index.ts",
