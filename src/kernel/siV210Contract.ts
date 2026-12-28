@@ -14,10 +14,11 @@ import crypto from 'node:crypto';
  * - §5.7 Complete set of 13 rejection codes
  */
 
-export const SI_VERSION = '2.1.0' as const;
+export const SI_VERSION = '2.2.0' as const;
 export const PHASE_LOCK = 'CAD_ONLY' as const;
 export const ALLOW_PRESETS = false as const;
 
+export const PARTITION_UNITY_MAX_RESIDUAL = 1e-10 as const;
 export const EPSILON_GEO_MM = 0.01 as const;
 export const MIN_SAFETY_FACTOR = 1.5 as const;
 export const MAX_SF_DIVERGENCE_PCT = 10 as const;

@@ -233,7 +233,7 @@ describe('integracao E2E: AS9100 Blisk MCP, Harness, Auth Open Source, SQLite & 
       id: 10,
       method: 'tools/call',
       params: {
-        name: 'cad.boolean_fuse_blisk',
+        name: 'cad.generate_twisted_blade',
         arguments: {
           allowPresets: false,
           phaseLock: 'CAD_ONLY',

@@ -59,10 +59,12 @@ export function executeExternalCalculixDeck(calculixInp: string): {
   try {
     const inpPath = path.join(sandboxDir, 'job.inp');
     fs.writeFileSync(inpPath, calculixInp, 'utf8');
+    // Nota §5: executa deck .inp interno fora do gate STEP -> Gmsh C3D10 -> ccx.
     const run = spawnSync(ccxProbe.path, ['-i', 'job'], {
       cwd: sandboxDir,
       encoding: 'utf8',
       timeout: 15000,
+      env: { ...process.env, OMP_NUM_THREADS: '1' },
     });
     return {
       executed: run.status === 0,

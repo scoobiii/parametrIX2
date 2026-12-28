@@ -42,7 +42,7 @@ afterEach(() => {
 
 describe('siV210Contract', () => {
   it('exposes locked version, phase, presets flag, and all 13 rejection codes', () => {
-    expect(SI_VERSION).toBe('2.1.0');
+    expect(SI_VERSION).toBe('2.2.0');
     expect(PHASE_LOCK).toBe('CAD_ONLY');
     expect(ALLOW_PRESETS).toBe(false);
     expect(ALL_VUC_REJECTION_CODES).toHaveLength(13);

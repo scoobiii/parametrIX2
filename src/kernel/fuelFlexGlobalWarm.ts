@@ -6,8 +6,7 @@
  * Este modulo e estritamente conceitual (`CONCEPTUAL_STUDY_NOT_CERTIFIED`).
  * Nao substitui mapas OEM de compressor/turbina, ensaios de combustao/flashback,
  * datasheets certificados de HRSG/chiller, P&ID, estudo ATEX/NR-20 nem ART.
- * Modulo isolado criado sob liberacao controlada fora de `PHASE_LOCK = "CAD_ONLY"`,
- * sem alterar os bloqueios MCP CAD_ONLY nem modulos CAM/CNC/KUKA/LCA/Frostbite.
+ * Nao possui excecao registrada na §2 do SYSTEM_INSTRUCTION.md (`PHASE_LOCK = "CAD_ONLY"`).
  */
 
 export type FuelKey = 'gn' | 'ethanol' | 'biodiesel' | 'h2';
@@ -302,10 +301,9 @@ export function evaluateGlobalWarmTrigenerationBalance(
   const minDensityOversizingFactor =
     isoBaseline.moistAirDensityKgM3 / designCondition.moistAirDensityKgM3;
 
+  // §1: Nunca derivar flat-rating apenas da condição de entrada sem mapa OEM/densidade real.
   const flatRatedNoLossUpTo45CAtSeaLevel =
-    designCondition.temperatureC <= 45.0 &&
-    designCondition.relativeHumidityPct <= 60.0 &&
-    designCondition.pressureKpa >= 101.325;
+    designCondition.moistAirDensityKgM3 >= isoBaseline.moistAirDensityKgM3;
   const altitudeDeratingActive = designCondition.pressureKpa < 101.325;
 
   const fuelInputTotalKw = targetElectricKw / etaEl;

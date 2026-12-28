@@ -105,7 +105,7 @@ describe('mcpJsonRpcSchema (Zod strict JSON-RPC 2.0 + CAD_ONLY)', () => {
     expect(h1).toBe(h2);
     expect(h1).toMatch(/^[a-f0-9]{64}$/);
 
-    const pass = handleAeroCadMcpToolCall('cad.boolean_fuse_blisk', {
+    const pass = handleAeroCadMcpToolCall('cad.generate_twisted_blade', {
       allowPresets: false,
       phaseLock: 'CAD_ONLY',
       dim_hub_radius_mm: 65,
@@ -121,7 +121,7 @@ describe('mcpJsonRpcSchema (Zod strict JSON-RPC 2.0 + CAD_ONLY)', () => {
       expect(Number(pass.result.safetyFactor)).toBeGreaterThanOrEqual(1.5);
     }
 
-    const reject = handleAeroCadMcpToolCall('cad.boolean_fuse_blisk', {
+    const reject = handleAeroCadMcpToolCall('cad.generate_twisted_blade', {
       allowPresets: false,
       phaseLock: 'CAD_ONLY',
       dim_hub_radius_mm: 65,
