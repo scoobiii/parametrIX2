@@ -8,6 +8,7 @@ OPENAI_BASE_URL="${OPENAI_BASE_URL:-http://127.0.0.1:11435/v1}"
 OPENAI_MODEL="${OPENAI_MODEL:-models/qwen/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf}"
 TIMEOUT="${TIMEOUT:-240}"
 MAX_TOKENS="${MAX_TOKENS:-384}"
+MIN_OVERHANG_DEG="${MIN_OVERHANG_DEG:-48.0}"
 RING_BUFFER_SIZE="${RING_BUFFER_SIZE:-4}"
 SKIP_PULL="${SKIP_PULL:-0}"
 USE_JSON_SCHEMA="${USE_JSON_SCHEMA:-0}"
@@ -81,6 +82,7 @@ python3 harness/parametrix_mcp_bridge.py \
   --openai-model "$OPENAI_MODEL" \
   --timeout "$TIMEOUT" \
   --max-tokens "$MAX_TOKENS" \
+  --min-overhang-deg "$MIN_OVERHANG_DEG" \
   --ring-buffer-size "$RING_BUFFER_SIZE" \
   --audit-dir "$RUN_AUDIT_DIR" \
   "${EXTRA_ARGS[@]}" \
@@ -96,7 +98,7 @@ for r in rows:
     sha = (r.get("verdict_sha256") or "n/a")[:16]
     lat = r["latency_ms"] / 1000.0
     print(
-        "step=%s attempt=%s tool=%s jac=%s sf=%s overhang=%s latency_s=%.2f sha=%s"
+        "step=%s attempt=%s tool=%s jac=%s sf=%s overhang=%s target=%s target_met=%s latency_s=%.2f sha=%s"
         % (
             r.get("step"),
             r.get("attempt"),
@@ -104,6 +106,8 @@ for r in rows:
             r.get("vuc_jacobian_ok"),
             r.get("vuc_sf_ok"),
             r.get("vuc_lpbf_overhang_deg"),
+            r.get("project_target_overhang_deg"),
+            r.get("overhang_target_met"),
             lat,
             sha,
         )

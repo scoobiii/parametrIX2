@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from harness import parametrix_mcp_bridge as hb
 
 
-def _valid_step(step_id: int, mcp_tool: str) -> dict:
+def _valid_step(step_id: int, mcp_tool: str, *, overhang_deg: float = 48.0) -> dict:
     return {
         "step_id": step_id,
         "mcp_tool": mcp_tool,
@@ -28,7 +28,7 @@ def _valid_step(step_id: int, mcp_tool: str) -> dict:
             "twist_angle_deg": 34.5,
             "fillet_radius_mm": 3.5,
             "trailing_edge_min_mm": 0.8,
-            "overhang_min_deg": 48.0,
+            "overhang_min_deg": overhang_deg,
         },
     }
 
@@ -55,6 +55,21 @@ class ParametrixMcpBridgeTests(unittest.TestCase):
         for bad in (float("nan"), float("inf"), float("-inf")):
             with self.assertRaisesRegex(ValueError, "finito"):
                 hb.validate_rotor_parameters_dict({"dim_hub_radius_mm": bad})
+
+    def test_prompt_is_not_silently_truncated_and_target_overhang_is_validated(self) -> None:
+        prompt_path = Path(__file__).resolve().parent.parent / "prompts" / "client_deliverable_ugee1000br.txt"
+        compact = hb.compact_client_prompt(prompt_path.read_text(encoding="utf-8"))
+        self.assertIn("CAD_ONLY", compact)
+        self.assertIn("cad.apply_magic_pen_firtree", compact)
+        self.assertIn("ESPECIFICAÇÕES DE PROJETO", compact)
+        self.assertIn("overhang_min_deg: 48.0", compact)
+        with self.assertRaisesRegex(ValueError, "PROMPT_TOO_LONG"):
+            hb.compact_client_prompt("x" * 2001)
+        schema_48 = hb.build_step_json_schema(1, "cad.create_nurbs_hub", min_overhang_deg=48.0)
+        self.assertEqual(schema_48["properties"]["params"]["properties"]["overhang_min_deg"]["minimum"], 48.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "fora da faixa"):
+                hb.ParametrixRealHarness(min_overhang_deg=44.9, audit_dir=Path(tmp))
 
     def test_openai_http_sends_strict_json_schema_and_bounded_max_tokens(self) -> None:
         captured: dict = {}
@@ -236,17 +251,19 @@ class ParametrixMcpBridgeTests(unittest.TestCase):
                 req = json.loads(self.rfile.read(length).decode("utf-8"))
                 if self.path == "/v1/chat/completions":
                     calls["llm"] += 1
-                    # First call sends wrong step_id (2 instead of 1) to force retry
+                    # First call sends wrong step_id (2 instead of 1); second sends 45.0° (< target 48.0°)
                     step_num = 1
                     if calls["llm"] == 1:
                         step = _valid_step(2, "cad.create_nurbs_hub")
+                    elif calls["llm"] == 2:
+                        step = _valid_step(1, "cad.create_nurbs_hub", overhang_deg=45.0)
                     else:
                         msg = req["messages"][-1]["content"]
                         for idx, tool in enumerate(hb.ALLOWED_BLISK_SEQUENCE, start=1):
                             if f"step_id={idx}," in msg:
                                 step_num = idx
                                 break
-                        step = _valid_step(step_num, hb.ALLOWED_BLISK_SEQUENCE[step_num - 1])
+                        step = _valid_step(step_num, hb.ALLOWED_BLISK_SEQUENCE[step_num - 1], overhang_deg=48.0)
                     resp = json.dumps({"choices": [{"message": {"content": json.dumps(step)}}]}).encode("utf-8")
                 else:
                     calls["mcp"] += 1
@@ -294,12 +311,23 @@ class ParametrixMcpBridgeTests(unittest.TestCase):
                     base_url=f"http://127.0.0.1:{port}",
                     openai_base_url=f"http://127.0.0.1:{port}/v1",
                     openai_model="resilience-test",
+                    min_overhang_deg=48.0,
                     audit_dir=Path(tmp),
                 )
+                # Step 1 gets 3 attempts: wrong step_id, 45.0° (<48.0°), and null-result reject -> 4th needs fresh run
+                with self.assertRaisesRegex(RuntimeError, "HOMOLOGAÇÃO BLOQUEADA NO STEP 1"):
+                    harness.execute_certified_build("Rotor Blisk UGEE1000BR", record_video=False)
+                self.assertEqual(calls["llm"], 3)
+                self.assertEqual(calls["mcp"], 1)
+
+                # Reset and verify full 5/5 pass logs floor=45.0, target=48.0, overhang_target_met=True
+                calls["llm"] = 2
+                calls["mcp"] = 1
                 steps = harness.execute_certified_build("Rotor Blisk UGEE1000BR", record_video=False)
                 self.assertEqual(len(steps), 5)
-                self.assertEqual(calls["llm"], 7)  # 1 step_id mismatch + 1 VUC_REJECT + 5 passing
-                self.assertEqual(calls["mcp"], 6)  # 1 null-result reject + 5 passing
+                self.assertTrue(all(s["lpbf_floor_overhang_deg"] == 45.0 for s in steps))
+                self.assertTrue(all(s["project_target_overhang_deg"] == 48.0 for s in steps))
+                self.assertTrue(all(s["overhang_target_met"] is True for s in steps))
         finally:
             srv.shutdown()
             srv.server_close()

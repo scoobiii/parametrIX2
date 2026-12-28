@@ -46,7 +46,26 @@ ALLOWED_BLISK_SEQUENCE: tuple[str, ...] = (
 )
 
 
-def build_step_json_schema(step_id: int, expected_tool: str) -> dict[str, Any]:
+LPBF_MIN_OVERHANG_DEG = 45.0
+UGEE1000BR_TARGET_OVERHANG_DEG = 48.0
+
+
+def compact_client_prompt(client_prompt: str, max_chars: int = 2000) -> str:
+    """Compacta espaços sem truncar requisitos silenciosamente (fail-closed)."""
+    compact = " ".join(client_prompt.split())
+    if len(compact) > max_chars:
+        raise ValueError(
+            f"PROMPT_TOO_LONG: {len(compact)} chars excede limite seguro {max_chars}; "
+            "truncamento silencioso é proibido para preservar especificações de projeto."
+        )
+    return compact
+
+
+def build_step_json_schema(
+    step_id: int,
+    expected_tool: str,
+    min_overhang_deg: float = LPBF_MIN_OVERHANG_DEG,
+) -> dict[str, Any]:
     """Strict JSON Schema for llama-server GBNF / OpenAI response_format constrained decoding."""
     return {
         "type": "object",
@@ -92,7 +111,7 @@ def build_step_json_schema(step_id: int, expected_tool: str) -> dict[str, Any]:
                     "twist_angle_deg": {"type": "number", "minimum": 10.0, "maximum": 45.0},
                     "fillet_radius_mm": {"type": "number", "minimum": 1.0, "maximum": 12.0},
                     "trailing_edge_min_mm": {"type": "number", "minimum": 0.4, "maximum": 5.0},
-                    "overhang_min_deg": {"type": "number", "minimum": 45.0, "maximum": 90.0},
+                    "overhang_min_deg": {"type": "number", "minimum": float(min_overhang_deg), "maximum": 90.0},
                 },
             },
         },
@@ -300,10 +319,14 @@ class ParametrixRealHarness:
         ring_buffer_size: int = 4,
         use_json_schema: bool = False,
         max_tokens: int = 384,
+        min_overhang_deg: float = UGEE1000BR_TARGET_OVERHANG_DEG,
         audit_dir: Path | None = None,
     ):
         if ring_buffer_size < 2:
             raise ValueError("ring_buffer_size deve ser >= 2.")
+        validated_target_overhang = _check_float_range(
+            "min_overhang_deg", min_overhang_deg, LPBF_MIN_OVERHANG_DEG, 90.0
+        )
         self.base_url = base_url.rstrip("/")
         self.mcp_endpoint = f"{self.base_url}/api/mcp"
         self.openai_base_url = openai_base_url.rstrip("/") if openai_base_url else None
@@ -313,6 +336,7 @@ class ParametrixRealHarness:
         self.ring_buffer_size = ring_buffer_size
         self.use_json_schema = use_json_schema
         self.max_tokens = max_tokens
+        self.min_overhang_deg = validated_target_overhang
         self.backend = "openai-http" if self.openai_base_url else "outlines-transformers"
         self.audit_dir = Path(audit_dir) if audit_dir is not None else Path("audit_logs")
         self.audit_dir.mkdir(parents=True, exist_ok=True)
@@ -362,7 +386,8 @@ class ParametrixRealHarness:
         step_hint = (
             f"Retorne APENAS JSON AeroTurbineCADStep com step_id={step_id}, mcp_tool='{expected_tool}', "
             "segment_norm='Aeroespacial AS9100', tolerance_class='ISO 2768-f', material='Titânio', "
-            "stop_token='<|vuc_check|>' e params Blisk LPBF (overhang_min_deg>=45)."
+            "stop_token='<|vuc_check|>' e params EXATOS de ESPECIFICAÇÕES DE PROJETO "
+            f"(Blisk LPBF: overhang_min_deg={self.min_overhang_deg:.1f}, piso físico LPBF >=45.0)."
         )
         payload: dict[str, Any] = {
             "model": self.openai_model,
@@ -380,7 +405,9 @@ class ParametrixRealHarness:
                 "json_schema": {
                     "name": "AeroTurbineCADStep",
                     "strict": True,
-                    "schema": build_step_json_schema(step_id, expected_tool),
+                    "schema": build_step_json_schema(
+                        step_id, expected_tool, min_overhang_deg=self.min_overhang_deg
+                    ),
                 },
             }
         headers = {"Content-Type": "application/json"}
@@ -450,11 +477,9 @@ class ParametrixRealHarness:
         system_prompt = (
             "KERNEL PARAMETRIX CAD STUDIO (AS9100 · Peça Única Blisk LPBF). "
             "Responda APENAS JSON AeroTurbineCADStep. "
-            "PROIBIDO presets ou fir-tree. Overhang >= 45°. Apenas CAD."
+            f"PROIBIDO presets ou fir-tree. Piso físico LPBF >= 45.0°; meta de projeto >= {self.min_overhang_deg:.1f}°. Apenas CAD."
         )
-        compact_prompt = " ".join(client_prompt.split())
-        if len(compact_prompt) > 600:
-            compact_prompt = compact_prompt[:600] + "..."
+        compact_prompt = compact_client_prompt(client_prompt)
         history_ring: deque[str] = deque(maxlen=self.ring_buffer_size)
         msg_ring: deque[dict[str, str]] = deque(maxlen=self.ring_buffer_size)
         completed_steps: list[str] = []
@@ -516,6 +541,25 @@ class ParametrixRealHarness:
                         )
                         continue
 
+                    if step.params["overhang_min_deg"] < self.min_overhang_deg:
+                        err_msg = (
+                            f"overhang_min_deg={step.params['overhang_min_deg']} < "
+                            f"meta de projeto {self.min_overhang_deg:.1f}° (piso LPBF >= {LPBF_MIN_OVERHANG_DEG:.1f}°)"
+                        )
+                        print(f"[RETRY step={step_id} attempt={attempt}] {err_msg}", flush=True)
+                        history_ring.append(
+                            f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
+                            f"<|im_start|>user\n<|vuc_reject: {err_msg}|><|im_end|>\n"
+                        )
+                        msg_ring.append({"role": "assistant", "content": raw_json})
+                        msg_ring.append(
+                            {
+                                "role": "user",
+                                "content": f"VUC_REJECT: {err_msg}. Use overhang_min_deg={self.min_overhang_deg:.1f}.",
+                            }
+                        )
+                        continue
+
                     try:
                         rpc_resp = self._call_mcp_rpc(step.mcp_tool, step.params, req_id=step_id * 10 + attempt)
                     except (TimeoutError, urllib.error.URLError, json.JSONDecodeError, OSError) as exc:
@@ -529,10 +573,18 @@ class ParametrixRealHarness:
                     result = rpc_resp.get("result") if isinstance(rpc_resp.get("result"), dict) else {}
                     error_obj = rpc_resp.get("error") if isinstance(rpc_resp.get("error"), dict) else {}
                     error_data = error_obj.get("data") if isinstance(error_obj.get("data"), dict) else {}
+                    actual_overhang = result.get("overhangAngleDeg")
+                    overhang_target_met = (
+                        isinstance(actual_overhang, (int, float))
+                        and not isinstance(actual_overhang, bool)
+                        and math.isfinite(float(actual_overhang))
+                        and float(actual_overhang) >= self.min_overhang_deg
+                    )
                     vuc_valid = bool(
                         result.get("jacobianPositive", False)
                         and result.get("partitionOfUnity", False)
                         and result.get("lpbfSelfSupporting", False)
+                        and overhang_target_met
                     )
                     verdict_sha = str(result.get("verdictSha256") or error_data.get("verdictSha256") or "")
 
@@ -551,7 +603,10 @@ class ParametrixRealHarness:
                         "verdict_sha256": verdict_sha or None,
                         "vuc_jacobian_ok": result.get("jacobianPositive"),
                         "vuc_sf_ok": result.get("safetyFactorPass"),
-                        "vuc_lpbf_overhang_deg": result.get("overhangAngleDeg"),
+                        "lpbf_floor_overhang_deg": LPBF_MIN_OVERHANG_DEG,
+                        "project_target_overhang_deg": self.min_overhang_deg,
+                        "vuc_lpbf_overhang_deg": actual_overhang,
+                        "overhang_target_met": overhang_target_met,
                         "latency_ms": round(exec_ms, 2),
                     }
                     with open(self.route_log, "a", encoding="utf-8") as f:
@@ -562,7 +617,7 @@ class ParametrixRealHarness:
                         last_verdict_sha = verdict_sha
                         print(
                             f"[VUC_PASS step={step_id}/5 attempt={attempt}] {step.mcp_tool} "
-                            f"overhang={result.get('overhangAngleDeg')}° "
+                            f"overhang={actual_overhang}° (meta={self.min_overhang_deg:.1f}°) "
                             f"latency={exec_ms/1000.0:.2f}s sha={verdict_sha[:12] or 'n/a'}",
                             flush=True,
                         )
@@ -636,6 +691,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--ring-buffer-size", type=int, default=4, help="Máximo de mensagens recentes no ring buffer.")
     parser.add_argument("--max-tokens", type=int, default=384)
+    parser.add_argument(
+        "--min-overhang-deg",
+        type=float,
+        default=UGEE1000BR_TARGET_OVERHANG_DEG,
+        help="Meta de overhang do projeto em graus (padrão 48.0; piso físico LPBF >= 45.0).",
+    )
     parser.add_argument("--json-schema", action="store_true", help="Ativa response_format json_schema strict (opt-in).")
     parser.add_argument("--audit-dir", type=Path, default=Path("audit_logs"), help="Diretório de saída do log JSONL.")
     parser.add_argument("--no-video", action="store_true")
@@ -652,6 +713,7 @@ def main(argv: list[str] | None = None) -> int:
         ring_buffer_size=args.ring_buffer_size,
         use_json_schema=args.json_schema,
         max_tokens=args.max_tokens,
+        min_overhang_deg=args.min_overhang_deg,
         audit_dir=args.audit_dir,
     )
     harness.execute_certified_build(prompt_text, record_video=not args.no_video)
