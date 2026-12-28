@@ -13,6 +13,7 @@ import argparse
 from collections import deque
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -102,6 +103,8 @@ def _check_float_range(name: str, value: Any, lo: float, hi: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"INVALID_PARAM: '{name}' deve ser número (recebido {type(value).__name__}).")
     fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"INVALID_PARAM: '{name}' deve ser finito (recebido {fval!r}).")
     if fval < lo or fval > hi:
         raise ValueError(f"INVALID_PARAM: '{name}'={fval} fora da faixa [{lo}, {hi}].")
     return fval
@@ -297,6 +300,7 @@ class ParametrixRealHarness:
         ring_buffer_size: int = 4,
         use_json_schema: bool = False,
         max_tokens: int = 384,
+        audit_dir: Path | None = None,
     ):
         if ring_buffer_size < 2:
             raise ValueError("ring_buffer_size deve ser >= 2.")
@@ -310,7 +314,7 @@ class ParametrixRealHarness:
         self.use_json_schema = use_json_schema
         self.max_tokens = max_tokens
         self.backend = "openai-http" if self.openai_base_url else "outlines-transformers"
-        self.audit_dir = Path("audit_logs")
+        self.audit_dir = Path(audit_dir) if audit_dir is not None else Path("audit_logs")
         self.audit_dir.mkdir(parents=True, exist_ok=True)
         self.route_log = self.audit_dir / "mcp_tool_routes.jsonl"
         self.generator = None
@@ -395,7 +399,8 @@ class ParametrixRealHarness:
             raise ValueError("Endpoint OpenAI-compatível retornou resposta sem choices.")
         choice = choices[0]
         finish_reason = choice.get("finish_reason")
-        content = str(choice.get("message", {}).get("content", ""))
+        raw_content = (choice.get("message") or {}).get("content")
+        content = raw_content if isinstance(raw_content, str) else ("" if raw_content is None else str(raw_content))
         try:
             parsed = extract_json_object(content)
         except (ValueError, json.JSONDecodeError) as exc:
@@ -495,29 +500,41 @@ class ParametrixRealHarness:
                         continue
 
                     raw_json = step.to_json()
-                    if step.mcp_tool != expected_tool:
-                        print(f"[RETRY step={step_id} attempt={attempt}] tool={step.mcp_tool} != {expected_tool}", flush=True)
+                    if step.step_id != step_id or step.mcp_tool != expected_tool:
+                        mismatch = f"step_id={step.step_id}/tool={step.mcp_tool} != step_id={step_id}/tool={expected_tool}"
+                        print(f"[RETRY step={step_id} attempt={attempt}] {mismatch}", flush=True)
                         history_ring.append(
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
-                            f"<|im_start|>user\n<|vuc_reject: Esperado {expected_tool}|><|im_end|>\n"
+                            f"<|im_start|>user\n<|vuc_reject: Esperado {mismatch}|><|im_end|>\n"
                         )
                         msg_ring.append({"role": "assistant", "content": raw_json})
-                        msg_ring.append({"role": "user", "content": f"VUC_REJECT: Esperado {expected_tool}."})
+                        msg_ring.append(
+                            {
+                                "role": "user",
+                                "content": f"VUC_REJECT: Esperado step_id={step_id} e mcp_tool='{expected_tool}'.",
+                            }
+                        )
                         continue
 
-                    rpc_resp = self._call_mcp_rpc(step.mcp_tool, step.params, req_id=step_id * 10 + attempt)
+                    try:
+                        rpc_resp = self._call_mcp_rpc(step.mcp_tool, step.params, req_id=step_id * 10 + attempt)
+                    except (TimeoutError, urllib.error.URLError, json.JSONDecodeError, OSError) as exc:
+                        err_msg = f"MCP_HTTP_ERROR: {str(exc)[:180]}"
+                        print(f"[RETRY step={step_id} attempt={attempt}] {err_msg}", flush=True)
+                        msg_ring.append({"role": "assistant", "content": raw_json})
+                        msg_ring.append({"role": "user", "content": f"VUC_REJECT: {err_msg}."})
+                        continue
+
                     exec_ms = (time.perf_counter() - t0) * 1000.0
-                    result = rpc_resp.get("result", {})
-                    vuc_valid = (
+                    result = rpc_resp.get("result") if isinstance(rpc_resp.get("result"), dict) else {}
+                    error_obj = rpc_resp.get("error") if isinstance(rpc_resp.get("error"), dict) else {}
+                    error_data = error_obj.get("data") if isinstance(error_obj.get("data"), dict) else {}
+                    vuc_valid = bool(
                         result.get("jacobianPositive", False)
                         and result.get("partitionOfUnity", False)
                         and result.get("lpbfSelfSupporting", False)
                     )
-                    verdict_sha = (
-                        result.get("verdictSha256")
-                        or rpc_resp.get("error", {}).get("data", {}).get("verdictSha256")
-                        or ""
-                    )
+                    verdict_sha = str(result.get("verdictSha256") or error_data.get("verdictSha256") or "")
 
                     log_record = {
                         "timestamp": time.time(),
@@ -542,7 +559,13 @@ class ParametrixRealHarness:
 
                     if "error" not in rpc_resp and vuc_valid:
                         completed_steps.append(step.mcp_tool)
-                        last_verdict_sha = str(verdict_sha)
+                        last_verdict_sha = verdict_sha
+                        print(
+                            f"[VUC_PASS step={step_id}/5 attempt={attempt}] {step.mcp_tool} "
+                            f"overhang={result.get('overhangAngleDeg')}° "
+                            f"latency={exec_ms/1000.0:.2f}s sha={verdict_sha[:12] or 'n/a'}",
+                            flush=True,
+                        )
                         history_ring.append(
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
                             "<|im_start|>user\n<|vuc_pass: Blisk_LPBF_Overhang>=45_Jacobiano>0_OK|><|im_end|>\n"
@@ -560,9 +583,7 @@ class ParametrixRealHarness:
                         approved = True
                         break
                     else:
-                        err_msg = rpc_resp.get("error", {}).get(
-                            "message", "Falha Jacobiano/GD&T/Overhang LPBF"
-                        )
+                        err_msg = str(error_obj.get("message") or "Falha Jacobiano/GD&T/Overhang LPBF")
                         print(f"[VUC_REJECT step={step_id} attempt={attempt}] {err_msg}", flush=True)
                         history_ring.append(
                             f"<|im_start|>assistant\n{raw_json}<|im_end|>\n"
@@ -616,6 +637,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ring-buffer-size", type=int, default=4, help="Máximo de mensagens recentes no ring buffer.")
     parser.add_argument("--max-tokens", type=int, default=384)
     parser.add_argument("--json-schema", action="store_true", help="Ativa response_format json_schema strict (opt-in).")
+    parser.add_argument("--audit-dir", type=Path, default=Path("audit_logs"), help="Diretório de saída do log JSONL.")
     parser.add_argument("--no-video", action="store_true")
     args = parser.parse_args(argv)
 
@@ -630,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
         ring_buffer_size=args.ring_buffer_size,
         use_json_schema=args.json_schema,
         max_tokens=args.max_tokens,
+        audit_dir=args.audit_dir,
     )
     harness.execute_certified_build(prompt_text, record_video=not args.no_video)
     return 0
