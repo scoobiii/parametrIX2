@@ -85,6 +85,12 @@ export function handleAuditWriteError(err: unknown): false {
  * §3.2: While native boolean/trim/fillet is not implemented in src/kernel/nurbs.ts,
  * the operation must explicitly reject with NATIVE_BOOLEAN_UNAVAILABLE.
  */
+export function evaluateNativeBooleanAvailability(
+  nativeImplemented: false
+): { allowed: false; verdict: 'VUC_REJECT'; reason_code: 'NATIVE_BOOLEAN_UNAVAILABLE' };
+export function evaluateNativeBooleanAvailability(
+  nativeImplemented: true
+): { allowed: true };
 export function evaluateNativeBooleanAvailability(implemented: boolean):
   | { allowed: true }
   | { allowed: false; verdict: 'VUC_REJECT'; reason_code: 'NATIVE_BOOLEAN_UNAVAILABLE' } {

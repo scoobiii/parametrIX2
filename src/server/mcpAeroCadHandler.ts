@@ -206,7 +206,7 @@ export function handleAeroCadMcpToolCall(
   // §3.2: Native boolean/trim/fillet not yet implemented in internal NURBS kernel
   if (toolName === 'cad.boolean_fuse_blisk') {
     const boolCheck = evaluateNativeBooleanAvailability(false);
-    if (!boolCheck.allowed) {
+    {
       const message = `VUC_REJECT [${boolCheck.reason_code}]: Operação booleana/trim/filete nativa indisponível no kernel interno (§3.2); superfície única não substitui sólido blisk.`;
       const verdictSha256 = computeMcpVerdictHash({
         toolName,
