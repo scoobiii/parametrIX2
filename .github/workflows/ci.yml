@@ -5,6 +5,7 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 # Read-only by default. Grant write permissions only to workflows that need them.
 permissions:
@@ -105,10 +106,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 24.12.0
+      - name: Setup Node.js 24.22.3
         uses: actions/setup-node@v4
         with:
-          node-version: '24.12.0'
+          node-version: '24.22.3'
           cache: 'npm'
 
       - name: Install dependencies
@@ -174,7 +175,6 @@ jobs:
     name: Bend + HVM2 + Lean4 + Z3 optical proof toolchain
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: ci-gate
 
     steps:
       - name: Checkout repository
@@ -254,6 +254,36 @@ jobs:
           /tmp/venv-optical-z3/bin/pip install --upgrade pip z3-solver
           /tmp/venv-optical-z3/bin/python proof/optical/check_constraints.py
 
+      - name: Record optical toolchain versions manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          /tmp/venv-optical-z3/bin/python - <<'PY' > artifacts/optical-toolchain-versions.json
+          import json, shutil, subprocess, z3
+
+          def ver(cmd):
+              try:
+                  p = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                  out = (p.stdout or p.stderr).strip().splitlines()
+                  return out[0] if out else f"exit={p.returncode}"
+              except Exception as exc:
+                  return f"error: {exc}"
+
+          print(json.dumps({
+              "hvm": shutil.which("hvm"),
+              "hvm_version": ver(["hvm", "--version"]),
+              "bend": shutil.which("bend"),
+              "bend_version": ver(["bend", "version"]),
+              "lean": shutil.which("lean"),
+              "lean_version": ver(["lean", "--version"]),
+              "gcc": shutil.which("gcc"),
+              "gcc_version": ver(["gcc", "--version"]),
+              "z3_version": z3.get_version_string(),
+          }, indent=2))
+          PY
+          cat artifacts/optical-toolchain-versions.json
+
       - name: Upload Bend and HVM2 native binaries
         uses: actions/upload-artifact@v4
         with:
@@ -261,18 +291,18 @@ jobs:
           path: |
             /tmp/parametrix-optical-graph
             /tmp/parametrix-hvm/optical_graph
+            artifacts/optical-toolchain-versions.json
 
   cad-cae-formal-toolchain:
-    name: FreeCAD + Gmsh + CalculiX + Lean4 + Z3 toolchain
+    name: FreeCAD + Gmsh + CalculiX + Lean4 + Z3 + Pydantic toolchain
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    needs: ci-gate
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FreeCAD, Gmsh, CalculiX and Python venv
+      - name: Install FreeCAD, Gmsh, CalculiX, GCC, SQLite, jq, Matplotlib, NumPy and Python venv
         shell: bash
         run: |
           set -euo pipefail
@@ -281,14 +311,25 @@ jobs:
             freecad \
             gmsh \
             calculix-ccx \
+            gcc \
+            sqlite3 \
+            jq \
             python3-venv \
+            python3-numpy \
+            python3-matplotlib \
             xvfb
           command -v freecadcmd
           command -v gmsh
           command -v ccx
+          command -v gcc
+          command -v sqlite3
+          command -v jq
           xvfb-run -a freecadcmd --version || true
           gmsh --version
-          ccx -v || true
+          OMP_NUM_THREADS=1 ccx -v || true
+          gcc --version | head -n 1
+          sqlite3 --version
+          jq --version
 
       - name: Cache Lean 4 toolchain (elan)
         uses: actions/cache@v4
@@ -311,12 +352,12 @@ jobs:
           lean --version
           lean formal/FuelFlexSwitch.lean
 
-      - name: Install Z3 SMT (PEP 668-safe venv) and verify Fuel-Flex constraints
+      - name: Install Z3 SMT + Pydantic v2 (PEP 668-safe venv) and verify Fuel-Flex constraints
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m venv /tmp/venv-formal
-          /tmp/venv-formal/bin/pip install --upgrade pip z3-solver
+          python3 -m venv --system-site-packages /tmp/venv-formal
+          /tmp/venv-formal/bin/pip install --upgrade pip z3-solver pydantic
           /tmp/venv-formal/bin/python formal/verify_fuel_flex_z3.py
 
       - name: Compile harness and run stdlib CAD_ONLY benchmark tests
@@ -331,27 +372,40 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          /tmp/venv-formal/bin/python - <<'PY' > artifacts/ci-toolchain-versions.json
-          import json, shutil, subprocess, z3
+          OMP_NUM_THREADS=1 /tmp/venv-formal/bin/python - <<'PY' > artifacts/ci-toolchain-versions.json
+          import json, matplotlib, numpy, os, pydantic, shutil, subprocess, sys, z3
 
           def ver(cmd):
               try:
-                  p = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                  env = dict(os.environ, OMP_NUM_THREADS="1")
+                  p = subprocess.run(cmd, capture_output=True, text=True, timeout=15, env=env)
                   out = (p.stdout or p.stderr).strip().splitlines()
                   return out[0] if out else f"exit={p.returncode}"
               except Exception as exc:
                   return f"error: {exc}"
 
           print(json.dumps({
+              "python": sys.executable,
+              "python_version": sys.version.splitlines()[0],
               "freecadcmd": shutil.which("freecadcmd"),
               "freecadcmd_version": ver(["xvfb-run", "-a", "freecadcmd", "--version"]),
               "gmsh": shutil.which("gmsh"),
               "gmsh_version": ver(["gmsh", "--version"]),
               "ccx": shutil.which("ccx"),
               "ccx_version": ver(["ccx", "-v"]),
+              "ccx_omp_num_threads": "1",
+              "gcc": shutil.which("gcc"),
+              "gcc_version": ver(["gcc", "--version"]),
+              "sqlite3": shutil.which("sqlite3"),
+              "sqlite3_version": ver(["sqlite3", "--version"]),
+              "jq": shutil.which("jq"),
+              "jq_version": ver(["jq", "--version"]),
               "lean": shutil.which("lean"),
               "lean_version": ver(["lean", "--version"]),
               "z3_version": z3.get_version_string(),
+              "pydantic_version": pydantic.__version__,
+              "numpy_version": numpy.__version__,
+              "matplotlib_version": matplotlib.__version__,
           }, indent=2))
           PY
           cat artifacts/ci-toolchain-versions.json
