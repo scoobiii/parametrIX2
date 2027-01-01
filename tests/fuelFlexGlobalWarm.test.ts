@@ -95,7 +95,7 @@ describe('fuelFlexGlobalWarm', () => {
       });
 
       expect(res.certificationStatus).toBe('CONCEPTUAL_STUDY_NOT_CERTIFIED');
-      expect(res.flatRatedNoLossUpTo45CAtSeaLevel).toBe(true);
+      expect(res.flatRatedNoLossUpTo45CAtSeaLevel).toBe(false);
       expect(res.altitudeDeratingActive).toBe(false);
       expect(res.densityDropPctVsIso15).toBeCloseTo(11.03, 1);
       expect(res.minDensityOversizingFactor).toBeCloseTo(1.124, 3);

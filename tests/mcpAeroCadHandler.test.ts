@@ -109,7 +109,18 @@ describe('MCP Aero CAD Handler (AS9100 / UGEE1000BR Blisk LPBF / VUC Governance)
     expect(clearanceErr.ok).toBe(false);
     if (!clearanceErr.ok) expect(clearanceErr.code).toBe(-32003);
 
-    const overhangErr = handleAeroCadMcpToolCall('cad.boolean_fuse_blisk', {
+    const boolReject = handleAeroCadMcpToolCall('cad.boolean_fuse_blisk', {
+      allowPresets: false,
+      dim_hub_radius_mm: 65,
+      dim_tip_radius_mm: 160,
+    });
+    expect(boolReject.ok).toBe(false);
+    if (!boolReject.ok) {
+      expect(boolReject.code).toBe(-32003);
+      expect(boolReject.data?.reasonCode).toBe('NATIVE_BOOLEAN_UNAVAILABLE');
+    }
+
+    const overhangErr = handleAeroCadMcpToolCall('cad.generate_twisted_blade', {
       allowPresets: false,
       overhang_min_deg: 28,
       trailing_edge_min_mm: 0.25,
@@ -134,7 +145,7 @@ describe('MCP Aero CAD Handler (AS9100 / UGEE1000BR Blisk LPBF / VUC Governance)
     vucOverride.safetyFactor = 1.12;
     vucOverride.omitLpbfProof = true;
     try {
-      const mathReject = handleAeroCadMcpToolCall('cad.boolean_fuse_blisk', {
+      const mathReject = handleAeroCadMcpToolCall('cad.generate_twisted_blade', {
         allowPresets: false,
         dim_hub_radius_mm: 20,
         dim_tip_radius_mm: 650,
@@ -168,7 +179,7 @@ describe('MCP Aero CAD Handler (AS9100 / UGEE1000BR Blisk LPBF / VUC Governance)
     }
   });
 
-  it('passes full VUC certification across all 5 AS9100 Blisk LPBF tools with allowPresets=false and CAD_ONLY', () => {
+  it('passes full VUC certification across non-boolean AS9100 Blisk LPBF tools and rejects cad.boolean_fuse_blisk per §3.2', () => {
     for (const toolName of UGEE1000BR_BLISK_MCP_SEQUENCE) {
       const res = handleAeroCadMcpToolCall(toolName, {
         allowPresets: false,
@@ -181,6 +192,11 @@ describe('MCP Aero CAD Handler (AS9100 / UGEE1000BR Blisk LPBF / VUC Governance)
         fillet_radius_mm: 3.5,
         trailing_edge_min_mm: 0.45,
       });
+      if (toolName === 'cad.boolean_fuse_blisk') {
+        expect(res.ok).toBe(false);
+        if (!res.ok) expect(res.data?.reasonCode).toBe('NATIVE_BOOLEAN_UNAVAILABLE');
+        continue;
+      }
       expect(res.ok).toBe(true);
       if (res.ok) {
         expect(res.result.normStandard).toBe('Aeroespacial AS9100');
@@ -196,15 +212,40 @@ describe('MCP Aero CAD Handler (AS9100 / UGEE1000BR Blisk LPBF / VUC Governance)
     }
   });
 
-  it('tolerates read-only audit_logs filesystem without crashing and handles undefined rawArgs', () => {
+  it('enforces §1.1: rejects VUC_PASS on EROFS+PARAMETRIX_SANDBOX=1 and throws on EACCES', () => {
+    const erofsErr = Object.assign(new Error('EROFS'), { code: 'EROFS' });
+    const prevSandbox = process.env['PARAMETRIX_SANDBOX'];
+    process.env['PARAMETRIX_SANDBOX'] = '1';
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     const spy = vi.spyOn(fs, 'mkdirSync').mockImplementationOnce(() => {
-      throw new Error('EROFS');
+      throw erofsErr;
     });
     const res = handleAeroCadMcpToolCall(
       'vuc.run_scoobiii_certification',
       undefined as unknown as Record<string, unknown>
     );
     spy.mockRestore();
-    expect(res.ok).toBe(true);
+    stderrSpy.mockRestore();
+    if (prevSandbox === undefined) delete process.env['PARAMETRIX_SANDBOX'];
+    else process.env['PARAMETRIX_SANDBOX'] = prevSandbox;
+
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe(-32003);
+      expect(res.data?.reasonCode).toBe('AUDIT_LOG_UNAVAILABLE');
+    }
+
+    const eaccesErr = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    const spyEacces = vi.spyOn(fs, 'mkdirSync').mockImplementationOnce(() => {
+      throw eaccesErr;
+    });
+    expect(() =>
+      handleAeroCadMcpToolCall('vuc.run_scoobiii_certification', {
+        allowPresets: false,
+        dim_hub_radius_mm: 65,
+        dim_tip_radius_mm: 160,
+      })
+    ).toThrow(/Falha ao gravar o audit log/);
+    spyEacces.mockRestore();
   });
 });

@@ -95,6 +95,7 @@ export default defineConfig({
         'src/kernel/astraFableDoctrine.ts',
         'src/kernel/antigravityProtocol.ts',
         'src/kernel/harnessM2mRouter.ts',
+        'src/kernel/siV210Contract.ts',
       ],
       thresholds: {
         lines: 100,

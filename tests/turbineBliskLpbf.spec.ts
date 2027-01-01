@@ -250,7 +250,15 @@ test('handleAeroCadMcpToolCall rejects cad.apply_magic_pen_firtree, allowPresets
         trailing_edge_min_mm: 0.8,
         overhang_min_deg: 48.0,
       });
-      assert.equal(res.ok, true, `Step ${methodName} should pass VUC`);
+      if (methodName === 'cad.boolean_fuse_blisk') {
+        assert.equal(res.ok, false, 'Step cad.boolean_fuse_blisk must reject per SI v2.2.0 §3.2');
+        if (!res.ok) {
+          assert.equal(res.code, -32003);
+          assert.match(res.message, /NATIVE_BOOLEAN_UNAVAILABLE/);
+        }
+      } else {
+        assert.equal(res.ok, true, `Step ${methodName} should pass VUC`);
+      }
     }
   } finally {
     process.chdir(prevCwd);

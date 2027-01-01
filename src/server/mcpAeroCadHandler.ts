@@ -20,6 +20,10 @@ import {
   computeMcpVerdictHash,
   validateAeroBliskToolArgs,
 } from './mcpJsonRpcSchema';
+import {
+  evaluateNativeBooleanAvailability,
+  handleAuditWriteError,
+} from '../kernel/siV210Contract';
 
 export interface AeroCadMcpToolSpec {
   name: string;
@@ -127,7 +131,7 @@ export type AeroCadMcpResult =
   | { ok: true; result: Record<string, unknown> }
   | { ok: false; code: number; message: string; data?: Record<string, unknown> };
 
-function appendAuditRouteLog(record: Record<string, unknown>) {
+function appendAuditRouteLog(record: Record<string, unknown>): boolean {
   try {
     const dir = path.resolve(process.cwd(), 'audit_logs');
     fs.mkdirSync(dir, { recursive: true });
@@ -136,8 +140,9 @@ function appendAuditRouteLog(record: Record<string, unknown>) {
       `${JSON.stringify(record)}\n`,
       'utf8'
     );
-  } catch {
-    // Non-fatal in read-only sandbox filesystems
+    return true;
+  } catch (err) {
+    return handleAuditWriteError(err);
   }
 }
 
@@ -196,6 +201,40 @@ export function handleAeroCadMcpToolCall(
       message,
       data: { verdictSha256 },
     };
+  }
+
+  // §3.2: Native boolean/trim/fillet not yet implemented in internal NURBS kernel
+  if (toolName === 'cad.boolean_fuse_blisk') {
+    const boolCheck = evaluateNativeBooleanAvailability(false);
+    {
+      const message = `VUC_REJECT [${boolCheck.reason_code}]: Operação booleana/trim/filete nativa indisponível no kernel interno (§3.2); superfície única não substitui sólido blisk.`;
+      const verdictSha256 = computeMcpVerdictHash({
+        toolName,
+        status: boolCheck.verdict,
+        reasonCode: boolCheck.reason_code,
+        code: JSON_RPC_ERROR_CODES.VUC_REJECT,
+        message,
+      });
+      appendAuditRouteLog({
+        timestamp: Date.now() / 1000,
+        mcp_tool: toolName,
+        status: boolCheck.verdict,
+        reason_code: boolCheck.reason_code,
+        code: JSON_RPC_ERROR_CODES.VUC_REJECT,
+        reason: message,
+        verdict_sha256: verdictSha256,
+        latency_ms: Date.now() - startedAt,
+      });
+      return {
+        ok: false,
+        code: JSON_RPC_ERROR_CODES.VUC_REJECT,
+        message,
+        data: {
+          reasonCode: boolCheck.reason_code,
+          verdictSha256,
+        },
+      };
+    }
   }
 
   if (!AERO_BLISK_MCP_TOOLS.some((t) => t.name === toolName)) {
@@ -470,7 +509,7 @@ export function handleAeroCadMcpToolCall(
     vucProof: proof,
   };
 
-  appendAuditRouteLog({
+  const auditPersisted = appendAuditRouteLog({
     timestamp: Date.now() / 1000,
     mcp_tool: toolName,
     status: 'VUC_PASS',
@@ -481,6 +520,24 @@ export function handleAeroCadMcpToolCall(
     vuc_lpbf_overhang_deg: overhangDeg,
     latency_ms: Date.now() - startedAt,
   });
+
+  if (!auditPersisted) {
+    const rejectSha256 = computeMcpVerdictHash({
+      toolName,
+      status: 'VUC_REJECT',
+      reasonCode: 'AUDIT_LOG_UNAVAILABLE',
+      code: JSON_RPC_ERROR_CODES.VUC_REJECT,
+    });
+    return {
+      ok: false,
+      code: JSON_RPC_ERROR_CODES.VUC_REJECT,
+      message: 'VUC_REJECT [AUDIT_LOG_UNAVAILABLE]: Veredito sem audit log persistido não pode ser VUC_PASS (§1.1).',
+      data: {
+        reasonCode: 'AUDIT_LOG_UNAVAILABLE',
+        verdictSha256: rejectSha256,
+      },
+    };
+  }
 
   return {
     ok: true,
