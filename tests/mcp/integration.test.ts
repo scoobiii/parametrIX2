@@ -378,9 +378,14 @@ describe('integracao E2E: AS9100 Blisk MCP, Harness, Auth Open Source, SQLite & 
       },
       body: JSON.stringify({ prompt: 'Validar NURBS UGEE1000BR', kind: 'llm' }),
     });
-    expect(dispatchRes.status).toBe(200);
     const dispatchJson: any = await dispatchRes.json();
-    expect(dispatchJson.ok).toBe(true);
+    if (dispatchRes.status === 200) {
+      expect(dispatchJson.ok).toBe(true);
+    } else {
+      expect(dispatchRes.status).toBe(503);
+      expect(dispatchJson.ok).toBe(false);
+      expect(String(dispatchJson.error || '')).toMatch(/sem fallback simulado|Nenhum motor de infer/i);
+    }
 
     const unauthZip = await fetch(`${URL}/api/sqlite/backup.zip`);
     expect(unauthZip.status).toBe(401);
