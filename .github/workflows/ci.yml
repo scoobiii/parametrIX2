@@ -302,13 +302,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FreeCAD, Gmsh, CalculiX, GCC, SQLite, jq, Matplotlib, NumPy and Python venv
+      - name: Install Gmsh, CalculiX, GCC, SQLite, jq, Matplotlib, NumPy and Python venv
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            freecad \
             gmsh \
             calculix-ccx \
             gcc \
@@ -318,18 +317,35 @@ jobs:
             python3-numpy \
             python3-matplotlib \
             xvfb
-          command -v freecadcmd
           command -v gmsh
           command -v ccx
           command -v gcc
           command -v sqlite3
           command -v jq
-          xvfb-run -a freecadcmd --version || true
           gmsh --version
           OMP_NUM_THREADS=1 ccx -v || true
           gcc --version | head -n 1
           sqlite3 --version
           jq --version
+
+      - name: Install FreeCAD (freecadcmd) via conda-forge (Ubuntu 24.04 dropped apt freecad)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: freecad-env
+          create-args: >-
+            -c conda-forge freecad
+          cache-downloads: true
+
+      - name: Expose and verify freecadcmd
+        shell: bash
+        run: |
+          set -euo pipefail
+          FC_BIN="$(find "$MAMBA_ROOT_PREFIX/envs/freecad-env/bin" -maxdepth 1 \( -name freecadcmd -o -name FreeCADCmd \) -type f -executable | head -n 1)"
+          test -n "$FC_BIN" || { echo "freecadcmd não encontrado no ambiente conda-forge freecad-env" >&2; exit 1; }
+          printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$FC_BIN" | sudo tee /usr/local/bin/freecadcmd >/dev/null
+          sudo chmod +x /usr/local/bin/freecadcmd
+          command -v freecadcmd
+          xvfb-run -a freecadcmd --version || true
 
       - name: Cache Lean 4 toolchain (elan)
         uses: actions/cache@v4
