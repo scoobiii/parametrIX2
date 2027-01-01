@@ -295,7 +295,7 @@ jobs:
 
   cad-cae-formal-toolchain:
     name: FreeCAD + Gmsh + CalculiX + Lean4 + Z3 + Pydantic toolchain
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
 
     steps:
